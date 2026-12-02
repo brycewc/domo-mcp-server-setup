@@ -9,7 +9,7 @@ Works on macOS and Windows with nothing to install. Supported clients:
 | Client | What gets updated |
 | --- | --- |
 | GitHub Copilot in VS Code (default) | Your VS Code user `mcp.json` |
-| GitHub Copilot CLI (default) | `~/.copilot/mcp-config.json` |
+| GitHub Copilot CLI and GitHub Copilot desktop app (default) | `~/.copilot/mcp-config.json`, which both share |
 | Claude Code | User-scope MCP servers, added with `claude mcp add` |
 | Antigravity | `~/.gemini/config/mcp_config.json` |
 
@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/
 | macOS | Windows | What it does |
 | --- | --- | --- |
 | `acme` (first argument) | `-Instance acme` | The Domo instance |
-| `--client NAME` | `-Client NAME` | Which client to set up: `copilot` (VS Code and Copilot CLI, the default), `vscode`, `copilot-cli`, `claude-code`, `antigravity`. Repeat it or separate names with commas to set up several |
+| `--client NAME` | `-Client NAME` | Which client to set up: `copilot` (VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app, the default), `vscode`, `copilot-cli`, `claude-code`, `antigravity`. Repeat it or separate names with commas to set up several |
 | `--all` | `-All` | Add every toolkit without showing the list |
 | `--include-custom` | `-IncludeCustom` | Also list your instance's custom toolkits (not selected by default) |
 | `--dry-run` | `-DryRun` | Show what would change, without changing anything |
@@ -59,8 +59,10 @@ curl -fsSL https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/
 Each Domo toolkit is its own MCP server, and your AI tool signs in to each one the first time it connects. You're
 already signed in to Domo in your browser, so each one usually takes a single click to approve.
 
-- **VS Code:** open the Command Palette, run **MCP: List Servers**, select a `domo-*` server, and choose **Start**.
-- **Copilot CLI:** start `copilot` and run `/mcp`. It asks you to sign in when a server is first used.
+- **VS Code:** open **Chat** in the sidebar, enter `/mcp`, then click the **Authenticate** button.
+- **GitHub Copilot CLI:** start `copilot` and run `/mcp`. It asks you to sign in when a server is first used.
+- **GitHub Copilot desktop app:** open **Customize** > **Installed** in the desktop app, then click **Sign In** next to each
+  server.
 - **Claude Code:** the script offers to sign you in to every new server right away. To do it later, run
   `claude mcp login <server-name>`, or use `/mcp` inside Claude Code.
 - **Antigravity:** open **Customizations** > **MCP Servers** and choose **Authenticate** on each `domo-*` server.

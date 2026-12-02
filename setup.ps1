@@ -11,7 +11,7 @@ Runs on Windows PowerShell 5.1 and PowerShell 7.
 acme, acme.domo.com, or https://acme.domo.com. Asked for if omitted.
 
 .PARAMETER Client
-copilot (default: VS Code and the Copilot CLI), vscode, copilot-cli, claude-code, antigravity. Several allowed.
+copilot (default: VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app), vscode, copilot-cli, claude-code, antigravity. Several allowed.
 
 .EXAMPLE
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/setup.ps1))) -Instance acme -Client claude-code
@@ -608,7 +608,7 @@ function Get-ClientFile([string]$Name) {
 function Get-ClientKey([string]$Name) { if ($Name -eq 'vscode') { 'servers' } else { 'mcpServers' } }
 function Get-ClientStyle([string]$Name) { switch ($Name) { 'antigravity' { 'url' } 'copilot-cli' { 'copilot' } default { 'type-url' } } }
 function Get-ClientLabel([string]$Name) {
-	switch ($Name) { 'vscode' { 'VS Code (GitHub Copilot)' } 'copilot-cli' { 'Copilot CLI' } 'claude-code' { 'Claude Code' } 'antigravity' { 'Antigravity' } }
+	switch ($Name) { 'vscode' { 'VS Code (GitHub Copilot)' } 'copilot-cli' { 'GitHub Copilot CLI and GitHub Copilot desktop app' } 'claude-code' { 'Claude Code' } 'antigravity' { 'Antigravity' } }
 }
 
 function Resolve-Clients([string[]]$Names) {
@@ -725,8 +725,11 @@ function Write-NextSteps($Clients) {
 	Write-Host 'Next: sign in to each server in your client(s). Each Domo server asks once.'
 	foreach ($c in $Clients) {
 		switch ($c) {
-			'vscode' { Write-Host '  VS Code: open the Command Palette, run "MCP: List Servers", pick a domo-* server, and choose Start.' }
-			'copilot-cli' { Write-Host '  Copilot CLI: start copilot and run /mcp; it prompts you to sign in on first use.' }
+			'vscode' { Write-Host '  VS Code: open Chat in the sidebar, enter /mcp, then click the Authenticate button.' }
+			'copilot-cli' {
+				Write-Host '  GitHub Copilot CLI: start copilot and run /mcp; it prompts you to sign in on first use.'
+				Write-Host '  GitHub Copilot desktop app: open Customize > Installed in the desktop app, then click Sign In next to each server.'
+			}
 			'claude-code' { Write-Host '  Claude Code: run claude mcp login <name> for any server not signed in yet, or use /mcp.' }
 			'antigravity' { Write-Host '  Antigravity: open Customizations > MCP Servers and choose Authenticate on each domo-* server.' }
 		}

@@ -50,6 +50,8 @@ public client.
   so the scripts edit `mcp.json` directly instead (with a backup) and check for name clashes first.
 - `claude mcp add` has no check for an existing URL under another name, so the scripts read the user-scope
   servers in `.claude.json` first. `claude mcp login <name>` starts a server's OAuth flow from the terminal.
-- The Copilot CLI reads `$COPILOT_HOME/mcp-config.json`, falling back to `~/.copilot/mcp-config.json`.
+- GitHub Copilot CLI reads `$COPILOT_HOME/mcp-config.json`, falling back to `~/.copilot/mcp-config.json`. The
+  GitHub Copilot desktop app uses the same file, so the `copilot-cli` target sets up both. (The separate Copilot
+  desktop app, without "GitHub", doesn't support custom MCP servers.)
 - Antigravity accepts `url` as well as `serverUrl` for remote servers; the scripts write `url` to match the
   other clients.

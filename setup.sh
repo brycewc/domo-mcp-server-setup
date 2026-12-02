@@ -19,9 +19,9 @@ Existing entries are never changed; each edited file is backed up first.
 
   instance               acme, acme.domo.com, or https://acme.domo.com (asked for if omitted)
   -c, --client NAME      Client to configure; repeat or comma-separate. Default: copilot
-                           copilot      VS Code (GitHub Copilot) and the Copilot CLI
+                           copilot      VS Code (GitHub Copilot), GitHub Copilot CLI, and GitHub Copilot desktop app
                            vscode       VS Code user mcp.json
-                           copilot-cli  Copilot CLI ~/.copilot/mcp-config.json
+                           copilot-cli  GitHub Copilot CLI and GitHub Copilot desktop app ~/.copilot/mcp-config.json
                            claude-code  Claude Code, user scope
                            antigravity  Antigravity ~/.gemini/config/mcp_config.json
       --all              Add every live toolkit without showing the checklist
@@ -290,7 +290,7 @@ client_style() {
 client_label() {
 	case $1 in
 		vscode) printf 'VS Code (GitHub Copilot)' ;;
-		copilot-cli) printf 'Copilot CLI' ;;
+		copilot-cli) printf 'GitHub Copilot CLI and GitHub Copilot desktop app' ;;
 		claude-code) printf 'Claude Code' ;;
 		antigravity) printf 'Antigravity' ;;
 	esac
@@ -592,8 +592,11 @@ next_steps() {
 	say "Next: sign in to each server in your client(s). Each Domo server asks once."
 	for c in $CLIENTS; do
 		case $c in
-			vscode) say "  VS Code: open the Command Palette, run \"MCP: List Servers\", pick a domo-* server, and choose Start." ;;
-			copilot-cli) say "  Copilot CLI: start copilot and run /mcp; it prompts you to sign in on first use." ;;
+			vscode) say "  VS Code: open Chat in the sidebar, enter /mcp, then click the Authenticate button." ;;
+			copilot-cli)
+				say "  GitHub Copilot CLI: start copilot and run /mcp; it prompts you to sign in on first use."
+				say "  GitHub Copilot desktop app: open Customize > Installed in the desktop app, then click Sign In next to each server."
+				;;
 			claude-code) say "  Claude Code: run claude mcp login <name> for any server not signed in yet, or use /mcp." ;;
 			antigravity) say "  Antigravity: open Customizations > MCP Servers and choose Authenticate on each domo-* server." ;;
 		esac
