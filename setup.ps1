@@ -727,7 +727,7 @@ function Write-NextSteps($Clients) {
 		switch ($c) {
 			'vscode' { Write-Host '  VS Code: open Chat in the sidebar, enter /mcp, then click the Authenticate button.' }
 			'copilot-cli' {
-				Write-Host '  GitHub Copilot CLI: start copilot and run /mcp; it prompts you to sign in on first use.'
+				Write-Host '  GitHub Copilot CLI: in the terminal, enter copilot to start the CLI, then enter /mcp. Arrow through each MCP server, press enter, then Authenticate (5).'
 				Write-Host '  GitHub Copilot desktop app: open Customize > Installed in the desktop app, then click Sign In next to each server.'
 			}
 			'claude-code' { Write-Host '  Claude Code: run claude mcp login <name> for any server not signed in yet, or use /mcp.' }

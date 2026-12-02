@@ -60,7 +60,8 @@ Each Domo toolkit is its own MCP server, and your AI tool signs in to each one t
 already signed in to Domo in your browser, so each one usually takes a single click to approve.
 
 - **VS Code:** open **Chat** in the sidebar, enter `/mcp`, then click the **Authenticate** button.
-- **GitHub Copilot CLI:** start `copilot` and run `/mcp`. It asks you to sign in when a server is first used.
+- **GitHub Copilot CLI:** in the terminal, enter `copilot` to start the CLI, then enter `/mcp`. Arrow through each
+  MCP server, press **Enter**, then **Authenticate (5)**.
 - **GitHub Copilot desktop app:** open **Customize** > **Installed** in the desktop app, then click **Sign In** next to each
   server.
 - **Claude Code:** the script offers to sign you in to every new server right away. To do it later, run

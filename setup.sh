@@ -594,7 +594,7 @@ next_steps() {
 		case $c in
 			vscode) say "  VS Code: open Chat in the sidebar, enter /mcp, then click the Authenticate button." ;;
 			copilot-cli)
-				say "  GitHub Copilot CLI: start copilot and run /mcp; it prompts you to sign in on first use."
+				say "  GitHub Copilot CLI: in the terminal, enter copilot to start the CLI, then enter /mcp. Arrow through each MCP server, press enter, then Authenticate (5)."
 				say "  GitHub Copilot desktop app: open Customize > Installed in the desktop app, then click Sign In next to each server."
 				;;
 			claude-code) say "  Claude Code: run claude mcp login <name> for any server not signed in yet, or use /mcp." ;;
