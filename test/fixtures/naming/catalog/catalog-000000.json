@@ -1,0 +1,12 @@
+{
+  "toolkits": [
+    { "type": "CUSTOM", "toolkitId": "5b9c592e-4da2-462c-9c0d-70f424978132", "name": "Web Scraper", "status": "GA" },
+    { "type": "DOMO_PROVIDED", "toolkitId": "domo", "name": "Domo", "status": "GA" },
+    { "type": "DOMO_PROVIDED", "toolkitId": "alerts_toolkit", "name": "Alerts", "status": "BETA" },
+    { "type": "DOMO_PROVIDED", "toolkitId": "full_card_toolkit", "name": "Cards", "status": "GA" },
+    { "type": "DOMO_PROVIDED", "toolkitId": "app_layout_toolkit", "name": "App Layout", "status": "GA" },
+    { "type": "DOMO_PROVIDED", "toolkitId": "magic_etl_toolkit", "name": "Magic ETL", "status": "ALPHA" },
+    { "type": "CUSTOM", "toolkitId": "bad id/../x", "name": "Bad", "status": "GA" }
+  ],
+  "pageContext": { "count": 7, "totalCount": 7, "offset": 0 }
+}

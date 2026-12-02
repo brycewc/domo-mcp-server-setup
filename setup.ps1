@@ -1,0 +1,809 @@
+<#
+.SYNOPSIS
+Adds the MCP servers for every Domo toolkit on an instance to your AI client config, on Windows.
+
+.DESCRIPTION
+Signs in to the Domo instance once, finds its live MCP toolkits, lets you pick them from a checklist, and adds them
+to the chosen clients. Existing entries are never changed; each edited file is backed up first.
+Runs on Windows PowerShell 5.1 and PowerShell 7.
+
+.PARAMETER Instance
+acme, acme.domo.com, or https://acme.domo.com. Asked for if omitted.
+
+.PARAMETER Client
+copilot (default: VS Code and the Copilot CLI), vscode, copilot-cli, claude-code, antigravity. Several allowed.
+
+.EXAMPLE
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/setup.ps1))) -Instance acme -Client claude-code
+#>
+[CmdletBinding()]
+param(
+	[Parameter(Position = 0)][string]$Instance,
+	[string[]]$Client = @('copilot'),
+	[switch]$All,
+	[switch]$IncludeCustom,
+	[switch]$Remove,
+	[switch]$DryRun
+)
+
+$DomoMcpRepoRaw = 'https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/' + $(if ($env:DOMO_MCP_SETUP_REF) { $env:DOMO_MCP_SETUP_REF } else { 'main' })
+$DomoMcpLoginTimeout = 300
+$script:SignIn = $null
+
+# --- JSON: an order-preserving parser and a writer that formats like JavaScript's JSON.stringify(v, null, indent),
+# so a rewritten config matches what setup.sh produces. ConvertFrom-Json is avoided for config files: it reorders
+# keys on some versions and turns date-like strings into DateTime on PowerShell 7.
+
+$script:JsonToken = [regex]'\G\s*(?:("(?:[^"\\]|\\.)*")|(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)|([{}\[\]:,])|(true|false|null))'
+$script:JsonObjectEnd = [regex]'\G\s*\}'
+$script:JsonArrayEnd = [regex]'\G\s*\]'
+$script:StringPattern = '("(?:[^"\\]|\\.)*")'
+
+function ConvertFrom-JsonStringToken([string]$Token) {
+	$inner = $Token.Substring(1, $Token.Length - 2)
+	if ($inner.IndexOf([char]92) -lt 0) { return $inner }
+	[regex]::Replace($inner, '\\(?:u([0-9a-fA-F]{4})|(.))', {
+			param($m)
+			if ($m.Groups[1].Success) { return [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) }
+			switch -CaseSensitive ($m.Groups[2].Value) {
+				'n' { "`n" } 'r' { "`r" } 't' { "`t" } 'b' { [string][char]8 } 'f' { [string][char]12 }
+				default { $m.Groups[2].Value }
+			}
+		})
+}
+
+function New-JsonNumber([string]$Raw) {
+	$n = New-Object psobject -Property @{ Raw = $Raw }
+	$n.PSObject.TypeNames.Insert(0, 'DomoMcp.JsonNumber')
+	$n
+}
+
+function Read-JsonToken($State) {
+	$m = $script:JsonToken.Match($State.Text, $State.Pos)
+	if (-not $m.Success) { throw "Unexpected character at position $($State.Pos)" }
+	$State.Pos = $m.Index + $m.Length
+	$m
+}
+
+function Read-JsonNode($State) {
+	$m = Read-JsonToken $State
+	if ($m.Groups[1].Success) { return (ConvertFrom-JsonStringToken $m.Groups[1].Value) }
+	if ($m.Groups[2].Success) { return (New-JsonNumber $m.Groups[2].Value) }
+	if ($m.Groups[4].Success) {
+		switch ($m.Groups[4].Value) { 'true' { return $true } 'false' { return $false } default { return $null } }
+	}
+	$p = $m.Groups[3].Value
+	if ($p -eq '{') {
+		$obj = New-Object System.Collections.Specialized.OrderedDictionary
+		$peek = $script:JsonObjectEnd.Match($State.Text, $State.Pos)
+		if ($peek.Success) { $State.Pos += $peek.Length; return $obj }
+		while ($true) {
+			$k = Read-JsonToken $State
+			if (-not $k.Groups[1].Success) { throw "Expected a property name at position $($k.Index)" }
+			$key = [string](ConvertFrom-JsonStringToken $k.Groups[1].Value)
+			if ((Read-JsonToken $State).Groups[3].Value -ne ':') { throw "Expected ':' at position $($State.Pos)" }
+			$obj[$key] = Read-JsonNode $State
+			$sep = (Read-JsonToken $State).Groups[3].Value
+			if ($sep -eq '}') { return $obj }
+			if ($sep -ne ',') { throw "Expected ',' or '}' at position $($State.Pos)" }
+		}
+	}
+	if ($p -eq '[') {
+		$list = New-Object System.Collections.ArrayList
+		$peek = $script:JsonArrayEnd.Match($State.Text, $State.Pos)
+		if ($peek.Success) { $State.Pos += $peek.Length; return , $list }
+		while ($true) {
+			[void]$list.Add((Read-JsonNode $State))
+			$sep = (Read-JsonToken $State).Groups[3].Value
+			if ($sep -eq ']') { return , $list }
+			if ($sep -ne ',') { throw "Expected ',' or ']' at position $($State.Pos)" }
+		}
+	}
+	throw "Unexpected '$p' at position $($m.Index)"
+}
+
+function ConvertFrom-JsonText([string]$Text) {
+	$state = @{ Text = $Text; Pos = 0 }
+	$value = Read-JsonNode $state
+	if ($Text.Substring($state.Pos).Trim()) { throw "Unexpected text after the JSON at position $($state.Pos)" }
+	, $value
+}
+
+function ConvertTo-JsonStringToken([string]$Value) {
+	$escaped = [regex]::Replace($Value, '["\\\x00-\x1f]', {
+			param($m)
+			switch ([int][char]$m.Value) {
+				34 { '\"' } 92 { '\\' } 8 { '\b' } 12 { '\f' } 10 { '\n' } 13 { '\r' } 9 { '\t' }
+				default { '\u{0:x4}' -f [int][char]$m.Value }
+			}
+		})
+	'"' + $escaped + '"'
+}
+
+function ConvertTo-JsonText($Value, [string]$Indent, [string]$Pad = '') {
+	if ($null -eq $Value) { return 'null' }
+	if ($Value -is [string]) { return (ConvertTo-JsonStringToken $Value) }
+	if ($Value -is [bool]) { if ($Value) { return 'true' } else { return 'false' } }
+	if ($Value.PSObject.TypeNames[0] -eq 'DomoMcp.JsonNumber') { return $Value.Raw }
+	if ($Value -is [System.Collections.IDictionary]) {
+		if ($Value.Count -eq 0) { return '{}' }
+		$inner = $Pad + $Indent
+		$parts = foreach ($k in @($Value.Keys)) { $inner + (ConvertTo-JsonStringToken ([string]$k)) + ': ' + (ConvertTo-JsonText $Value[$k] $Indent $inner) }
+		return "{`n" + ($parts -join ",`n") + "`n" + $Pad + '}'
+	}
+	if ($Value -is [System.Collections.IList]) {
+		if ($Value.Count -eq 0) { return '[]' }
+		$inner = $Pad + $Indent
+		$parts = foreach ($v in $Value) { $inner + (ConvertTo-JsonText $v $Indent $inner) }
+		return "[`n" + ($parts -join ",`n") + "`n" + $Pad + ']'
+	}
+	if ($Value -is [ValueType]) { return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0}', $Value) }
+	throw "Cannot write a $($Value.GetType().Name) as JSON"
+}
+
+# JSONC: drop comments, then trailing commas, leaving strings alone. setup.sh uses the same two patterns.
+function Remove-JsoncExtras([string]$Text) {
+	if ($Text.Length -and [int]$Text[0] -eq 0xFEFF) { $Text = $Text.Substring(1) }
+	$state = @{ Comments = $false }
+	$Text = [regex]::Replace($Text, $script:StringPattern + '|//[^\n]*|/\*[\s\S]*?\*/', {
+			param($m)
+			if ($m.Groups[1].Success) { return $m.Value }
+			$state.Comments = $true
+			''
+		})
+	$Text = [regex]::Replace($Text, $script:StringPattern + '|,(?=\s*[}\]])', { param($m) if ($m.Groups[1].Success) { $m.Value } else { '' } })
+	@{ Text = $Text; Comments = $state.Comments }
+}
+
+function Get-JsonIndent([string]$Raw) {
+	$m = [regex]::Match([string]$Raw, '\n([ \t]+)"')
+	if ($m.Success) { $m.Groups[1].Value } else { '  ' }
+}
+
+# --- Config files
+
+function Read-McpConfig([string]$File, [string]$Key) {
+	$raw = $null
+	if (Test-Path -LiteralPath $File) { $raw = [IO.File]::ReadAllText($File) }
+	$cfg = New-Object System.Collections.Specialized.OrderedDictionary
+	$comments = $false
+	if ($null -ne $raw -and $raw.Trim()) {
+		$clean = Remove-JsoncExtras $raw
+		$comments = $clean.Comments
+		try { $cfg = ConvertFrom-JsonText $clean.Text }
+		catch { throw "$File is not valid JSON ($($_.Exception.Message)). Fix it, then run again." }
+	}
+	if ($cfg -isnot [System.Collections.IDictionary]) { throw "$File does not hold a JSON object." }
+	$servers = $null
+	if ($cfg.Contains($Key)) { $servers = $cfg[$Key] } else { $servers = New-Object System.Collections.Specialized.OrderedDictionary }
+	if ($servers -isnot [System.Collections.IDictionary]) { throw "${File}: `"$Key`" is not an object." }
+	@{ Raw = $raw; Cfg = $cfg; Servers = $servers; Comments = $comments }
+}
+
+function Write-TextFileAtomic([string]$File, [string]$Text) {
+	$dir = Split-Path -Parent $File
+	if ($dir -and -not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force) }
+	$tmp = "$File.tmp-$PID"
+	[IO.File]::WriteAllText($tmp, $Text, (New-Object Text.UTF8Encoding $false))
+	if (Test-Path -LiteralPath $File) { [IO.File]::Replace($tmp, $File, [NullString]::Value) } else { [IO.File]::Move($tmp, $File) }
+}
+
+function Save-McpConfig([string]$File, [string]$Key, $Config, [string]$Stamp) {
+	$lines = @()
+	if ($null -ne $Config.Raw) {
+		$backup = "$File.bak-$Stamp"
+		Copy-Item -LiteralPath $File -Destination $backup
+		$lines += "backup`t$backup"
+	}
+	if ($Config.Comments) { $lines += "comments`t$File" }
+	$Config.Cfg[$Key] = $Config.Servers
+	$eol = if ([string]$Config.Raw -match "`r`n") { "`r`n" } else { "`n" }
+	$text = (ConvertTo-JsonText $Config.Cfg (Get-JsonIndent $Config.Raw)) + "`n"
+	Write-TextFileAtomic $File ($text -replace "`n", $eol)
+	$lines
+}
+
+function Get-EntryUrl($Entry) {
+	if ($Entry -isnot [System.Collections.IDictionary]) { return '' }
+	foreach ($k in 'url', 'serverUrl', 'httpUrl') { if ($Entry.Contains($k) -and $Entry[$k]) { return [string]$Entry[$k] } }
+	''
+}
+
+function Test-SameUrl([string]$A, [string]$B) {
+	if (-not $A) { return $false }
+	$A.Trim().TrimEnd('/').ToLowerInvariant() -eq $B.Trim().TrimEnd('/').ToLowerInvariant()
+}
+
+function New-McpEntry([string]$Style, [string]$Url) {
+	$e = New-Object System.Collections.Specialized.OrderedDictionary
+	if ($Style -ne 'url') { $e['type'] = 'http' }
+	$e['url'] = $Url
+	if ($Style -eq 'copilot') { $tools = New-Object System.Collections.ArrayList; [void]$tools.Add('*'); $e['tools'] = $tools }
+	$e
+}
+
+# Adds servers whose name and URL are both new. Returns result lines: kind<TAB>name[<TAB>detail].
+function Invoke-McpMerge([string]$File, [string]$Key, [string]$Style, [bool]$Write, [string]$Stamp, $Servers) {
+	$c = Read-McpConfig $File $Key
+	$out = @()
+	$added = 0
+	foreach ($s in $Servers) {
+		if ($c.Servers.Contains($s.Name)) {
+			$cur = Get-EntryUrl $c.Servers[$s.Name]
+			if (Test-SameUrl $cur $s.Url) { $out += "present`t$($s.Name)" }
+			else { $out += "conflict`t$($s.Name)`t$(if ($cur) { $cur } else { '(no url)' })" }
+			continue
+		}
+		$dup = $null
+		foreach ($n in @($c.Servers.Keys)) { if (Test-SameUrl (Get-EntryUrl $c.Servers[$n]) $s.Url) { $dup = $n; break } }
+		if ($dup) { $out += "duplicate`t$($s.Name)`t$dup"; continue }
+		$c.Servers[$s.Name] = New-McpEntry $Style $s.Url
+		$added++
+		$out += "added`t$($s.Name)`t$($s.Url)"
+	}
+	if ($added -and $Write) { $out += Save-McpConfig $File $Key $c $Stamp }
+	$out
+}
+
+# Drops entries this tool would have named (domo-*-<suffix>) that point at the instance.
+function Invoke-McpRemove([string]$File, [string]$Key, [string]$HostName, [string]$Suffix, [bool]$Write, [string]$Stamp) {
+	if (-not (Test-Path -LiteralPath $File)) { return @() }
+	$c = Read-McpConfig $File $Key
+	$out = @()
+	$prefix = "https://$HostName/mcp".ToLowerInvariant()
+	$pattern = '^domo-.+-' + [regex]::Escape($Suffix) + '$'
+	foreach ($n in @($c.Servers.Keys)) {
+		$u = (Get-EntryUrl $c.Servers[$n]).ToLowerInvariant().TrimEnd('/')
+		if ($n -cmatch $pattern -and ($u -eq $prefix -or $u.StartsWith("$prefix/"))) {
+			$c.Servers.Remove($n)
+			$out += "removed`t$n"
+		}
+	}
+	if ($out.Count -and $Write) { $out += Save-McpConfig $File $Key $c $Stamp }
+	$out
+}
+
+# Read-only view of a large file (Claude Code's .claude.json can be several MB), so use the built-in parser.
+function Read-JsonFast([string]$File) {
+	if (-not (Test-Path -LiteralPath $File)) { return $null }
+	$text = [IO.File]::ReadAllText($File)
+	if ($PSVersionTable.PSVersion.Major -ge 6) { return (ConvertFrom-Json $text -AsHashtable) }
+	Add-Type -AssemblyName System.Web.Extensions
+	$ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+	$ser.MaxJsonLength = [int]::MaxValue
+	$ser.DeserializeObject($text)
+}
+
+# --- Instance names and discovery
+
+function ConvertTo-DomoHost([string]$Value) {
+	$h = $Value.Trim().ToLowerInvariant() -replace '^[a-z]+://', '' -replace '[/?#].*$', '' -replace ':[0-9]+$', ''
+	if ($h -notmatch '\.') { $h = "$h.domo.com" }
+	if ($h -notmatch '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$') { throw "`"$Value`" is not a Domo instance name." }
+	$h
+}
+
+function Get-HostSuffix([string]$HostName) {
+	($HostName -replace '\.domo\.com$', '') -replace '\.', '-'
+}
+
+function Get-ToolkitData([string]$Path) {
+	if (-not $Path) { return @{ default = @(); legacy = @(); names = @{}; unlisted = @{} } }
+	$d = ConvertFrom-JsonText ([IO.File]::ReadAllText($Path))
+	@{
+		default  = $(if ($d.Contains('default')) { @($d['default']) } else { @() })
+		legacy   = $(if ($d.Contains('legacy')) { @($d['legacy']) } else { @() })
+		names    = $(if ($d.Contains('names')) { $d['names'] } else { @{} })
+		unlisted = $(if ($d.Contains('unlisted')) { $d['unlisted'] } else { @{} })
+	}
+}
+
+# Toolkits worth probing: catalog pages (ConvertFrom-Json objects) plus the default and unlisted IDs.
+function Get-CandidateToolkits($Pages, $ToolkitData, [bool]$IncludeCustom) {
+	$legacy = @($ToolkitData.legacy | ForEach-Object { $_.ToLowerInvariant() })
+	$seen = @{}
+	$out = New-Object System.Collections.ArrayList
+	$add = {
+		param($Id, $Name, $Type, $Status)
+		$k = ([string]$Id).ToLowerInvariant()
+		if ($seen.ContainsKey($k) -or $legacy -contains $k -or ([string]$Id) -cnotmatch '^[A-Za-z0-9_.-]+$') { return }
+		$seen[$k] = $true
+		$label = if ($Name) { ([string]$Name -replace '\s+', ' ').Trim() } else { [string]$Id }
+		[void]$out.Add([pscustomobject]@{ Id = [string]$Id; Name = $label; Type = $Type; Status = $(if ($Status) { [string]$Status } else { '-' }) })
+	}
+	foreach ($page in $Pages) {
+		foreach ($t in @($page.toolkits)) {
+			if ($null -eq $t) { continue }
+			if ($t.type -eq 'DOMO_PROVIDED' -or ($IncludeCustom -and $t.type -eq 'CUSTOM')) { & $add $t.toolkitId $t.name $t.type $t.status }
+		}
+	}
+	foreach ($id in $ToolkitData.default) { & $add $id 'Domo' 'DOMO_PROVIDED' '' }
+	foreach ($id in @($ToolkitData.unlisted.Keys)) { & $add $id $ToolkitData.unlisted[$id] 'DOMO_PROVIDED' '' }
+	, $out
+}
+
+# Number of tools in a tools/list response (JSON or SSE), or -1 when the toolkit is not live.
+function Get-ToolCount([string]$Body) {
+	foreach ($line in ([string]$Body -split "`n")) {
+		$l = ($line -replace '^data:\s*', '').Trim()
+		if (-not $l.StartsWith('{')) { continue }
+		try { $r = ConvertFrom-Json $l } catch { continue }
+		if ($r.result -and $null -ne $r.result.tools) { return @($r.result.tools).Count }
+	}
+	-1
+}
+
+# Live toolkits as server rows: Name, Url, Label, Status, Tools, Type.
+function Get-ServerRows($Candidates, $Counts, $ToolkitData, [string]$HostName, [string]$Suffix) {
+	$defaults = @($ToolkitData.default | ForEach-Object { $_.ToLowerInvariant() })
+	$used = @{}
+	$haveDefault = $false
+	$rows = foreach ($c in $Candidates) {
+		$tools = $Counts[$c.Id]
+		if (-not ($tools -gt 0)) { continue }
+		$url = "https://$HostName/mcp/toolkits/$($c.Id)"
+		if ($defaults -contains $c.Id.ToLowerInvariant()) {
+			if ($haveDefault) { continue }
+			$haveDefault = $true
+			$short = 'basic'
+			$url = "https://$HostName/mcp"
+			$rank = 0
+		}
+		elseif ($c.Type -eq 'CUSTOM') {
+			$short = ($c.Name.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
+			if (-not $short) { $short = 'custom' }
+			$rank = 2
+		}
+		else {
+			$short = $ToolkitData.names[$c.Id]
+			if (-not $short) { $short = $ToolkitData.names[$c.Id.ToLowerInvariant()] }
+			if (-not $short) { $short = ($c.Id.ToLowerInvariant() -replace '_toolkit$', '') -replace '_', '-' }
+			$rank = 1
+		}
+		$name = "domo-$short-$Suffix"
+		$n = 2
+		while ($used.ContainsKey($name)) { $name = "domo-$short-$n-$Suffix"; $n++ }
+		$used[$name] = $true
+		[pscustomobject]@{ Rank = $rank; Name = $name; Url = $url; Label = $c.Name; Status = $c.Status; Tools = $tools; Type = $c.Type }
+	}
+	@($rows | Sort-Object Rank, Label)
+}
+
+function Format-ServerRow($Row) {
+	@($Row.Name, $Row.Url, $Row.Label, $Row.Status, $Row.Tools, $Row.Type) -join "`t"
+}
+
+# Parses the loopback request line: ok<TAB>code<TAB>state, or error<TAB>message.
+function Get-CallbackResult([string]$RequestLine) {
+	$m = [regex]::Match($RequestLine, '^GET /callback\?(\S*) HTTP')
+	if (-not $m.Success) { return "error`tThe sign-in redirect could not be read." }
+	$p = @{}
+	foreach ($kv in $m.Groups[1].Value -split '&') {
+		$i = $kv.IndexOf('=')
+		if ($i -gt 0) { $p[[Uri]::UnescapeDataString($kv.Substring(0, $i))] = [Uri]::UnescapeDataString($kv.Substring($i + 1).Replace('+', ' ')) }
+	}
+	if ($p['error']) { return "error`t$($p['error'])$(if ($p['error_description']) { ': ' + $p['error_description'] })" }
+	"ok`t$($p['code'])`t$($p['state'])"
+}
+
+# --- HTTP
+
+function Get-HttpClient {
+	if (-not $script:Http) {
+		Add-Type -AssemblyName System.Net.Http
+		$script:Http = New-Object System.Net.Http.HttpClient
+		$script:Http.Timeout = [TimeSpan]::FromSeconds(60)
+	}
+	$script:Http
+}
+
+function New-HttpRequest([string]$Method, [string]$Url, [string]$Json, $Form, [hashtable]$Headers) {
+	$req = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::new($Method)), $Url
+	if ($null -ne $Json) { $req.Content = New-Object System.Net.Http.StringContent $Json, ([Text.Encoding]::UTF8), 'application/json' }
+	if ($null -ne $Form) {
+		$pairs = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+		foreach ($k in $Form.Keys) { $pairs[$k] = [string]$Form[$k] }
+		$req.Content = New-Object System.Net.Http.FormUrlEncodedContent (, $pairs)
+	}
+	if ($Headers) { foreach ($k in $Headers.Keys) { [void]$req.Headers.TryAddWithoutValidation($k, [string]$Headers[$k]) } }
+	$req
+}
+
+function Read-HttpResponse($Task) {
+	try { $resp = $Task.GetAwaiter().GetResult() } catch { return [pscustomobject]@{ Status = 0; Body = ''; Headers = $null; Error = $_.Exception.Message } }
+	$bytes = $resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+	[pscustomobject]@{ Status = [int]$resp.StatusCode; Body = [Text.Encoding]::UTF8.GetString($bytes); Headers = $resp.Headers; Error = $null }
+}
+
+function Invoke-Http([string]$Method, [string]$Url, [string]$Json = $null, $Form = $null, [hashtable]$Headers = $null) {
+	$http = Get-HttpClient
+	Read-HttpResponse ($http.SendAsync((New-HttpRequest $Method $Url $Json $Form $Headers)))
+}
+
+function ConvertFrom-JsonOrNull([string]$Text) {
+	if (-not $Text -or -not $Text.Trim()) { return $null }
+	try { ConvertFrom-Json $Text } catch { $null }
+}
+
+# --- Sign-in
+
+function New-RandomBase64Url([int]$Bytes) {
+	$b = New-Object byte[] $Bytes
+	$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+	$rng.GetBytes($b)
+	ConvertTo-Base64Url $b
+}
+
+function ConvertTo-Base64Url([byte[]]$Bytes) {
+	[Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+}
+
+function Get-AuthorizeUrl([string]$Base, [string]$ClientId, [string]$Redirect, [string]$Challenge, [string]$State) {
+	$q = [ordered]@{
+		response_type = 'code'; client_id = $ClientId; redirect_uri = $Redirect; code_challenge = $Challenge
+		code_challenge_method = 'S256'; state = $State; scope = 'ai:read ai:execute'; resource = "$Base/mcp"
+	}
+	"$Base/oauth2/authorize?" + (($q.Keys | ForEach-Object { $_ + '=' + [Uri]::EscapeDataString($q[$_]) }) -join '&')
+}
+
+function Wait-OAuthCallback($Listener, [int]$TimeoutSeconds) {
+	$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+	$page = '<!doctype html><title>Domo MCP Setup</title><body style="font-family:system-ui;margin:3em"><h2>Sign-in finished</h2><p>You can close this tab and go back to the terminal.</p></body>'
+	$response = [Text.Encoding]::UTF8.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: text/html; charset=utf-8`r`nConnection: close`r`nContent-Length: $([Text.Encoding]::UTF8.GetByteCount($page))`r`n`r`n$page")
+	while ((Get-Date) -lt $deadline) {
+		if (-not $Listener.Pending()) { Start-Sleep -Milliseconds 200; continue }
+		$conn = $Listener.AcceptTcpClient()
+		try {
+			$conn.ReceiveTimeout = 5000
+			$stream = $conn.GetStream()
+			$line = (New-Object IO.StreamReader $stream).ReadLine()
+			$stream.Write($response, 0, $response.Length)
+			$stream.Flush()
+		}
+		catch { $line = $null }
+		finally { $conn.Close() }
+		# Browsers can open speculative connections, so keep accepting until the real callback arrives.
+		if ($line -and $line.StartsWith('GET /callback?')) { return $line }
+	}
+	throw 'Timed out waiting for the Domo sign-in.'
+}
+
+function Connect-Domo([string]$Base, [string]$HostName) {
+	$listener = New-Object System.Net.Sockets.TcpListener ([Net.IPAddress]::Loopback), 0
+	$listener.Start()
+	try {
+		$redirect = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/callback"
+		$reg = @{ client_name = 'Domo MCP Setup'; redirect_uris = @($redirect); grant_types = @('authorization_code', 'refresh_token')
+			response_types = @('code'); token_endpoint_auth_method = 'none' } | ConvertTo-Json -Compress
+		$r = Invoke-Http POST "$Base/oauth2/register" $reg
+		$client = ConvertFrom-JsonOrNull $r.Body
+		if (-not $client -or -not $client.client_id) { throw "$HostName did not accept the sign-in registration: $($r.Error)$($r.Body)" }
+		$script:SignIn = @{ Base = $Base; HostName = $HostName; Client = $client; RefreshToken = $null }
+
+		$verifier = New-RandomBase64Url 48
+		$challenge = ConvertTo-Base64Url ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes($verifier)))
+		$state = New-RandomBase64Url 16
+		$authUrl = Get-AuthorizeUrl $Base $client.client_id $redirect $challenge $state
+
+		Write-Host ''
+		Write-Host "Opening your browser to sign in to $HostName."
+		Write-Host 'If it does not open, go to:'
+		Write-Host "  $authUrl"
+		try { Start-Process $authUrl } catch { Write-Verbose "Could not open a browser: $($_.Exception.Message)" }
+
+		$result = Get-CallbackResult (Wait-OAuthCallback $listener $DomoMcpLoginTimeout)
+	}
+	finally { $listener.Stop() }
+
+	$parts = $result -split "`t"
+	if ($parts[0] -eq 'error') { throw "Sign-in failed: $($parts[1])" }
+	if ($parts[2] -ne $state) { throw 'Sign-in failed: the response did not match this request. Run the setup again.' }
+
+	$form = @{ grant_type = 'authorization_code'; code = $parts[1]; redirect_uri = $redirect; client_id = $client.client_id
+		code_verifier = $verifier; resource = "$Base/mcp" }
+	$t = ConvertFrom-JsonOrNull (Invoke-Http POST "$Base/oauth2/token" -Form $form).Body
+	if (-not $t -or -not $t.access_token) { throw "Sign-in failed: $(if ($t) { $t.error_description } else { 'no token returned' })" }
+	$script:SignIn.RefreshToken = $t.refresh_token
+	Write-Host 'Signed in.'
+	$t.access_token
+}
+
+function Remove-SignInClient {
+	$s = $script:SignIn
+	$script:SignIn = $null
+	if (-not $s) { return }
+	$id = $s.Client.client_id
+	if ($s.RefreshToken) {
+		[void](Invoke-Http POST "$($s.Base)/oauth2/revoke" -Form @{ token = $s.RefreshToken; token_type_hint = 'refresh_token'; client_id = $id })
+	}
+	$status = 0
+	if ($s.Client.registration_client_uri -and $s.Client.registration_access_token) {
+		$status = (Invoke-Http DELETE $s.Client.registration_client_uri -Headers @{ Authorization = "Bearer $($s.Client.registration_access_token)" }).Status
+	}
+	if ($status -ne 204 -and $status -ne 404) { Write-Host "Note: could not delete the temporary sign-in client $id from $($s.HostName)." }
+}
+
+# --- Discovery
+
+function Find-DomoToolkits([string]$Base, [string]$HostName, [string]$Suffix, [string]$Token, $ToolkitData, [bool]$IncludeCustom) {
+	Write-Host "Finding the MCP toolkits on $HostName..."
+	$auth = @{ Authorization = "Bearer $Token" }
+	$pages = @()
+	$offset = 0
+	while ($true) {
+		$r = Invoke-Http POST "$Base/api/ai/v1/toolkits/search" "{`"offset`":$offset,`"limit`":50}" -Headers $auth
+		$page = ConvertFrom-JsonOrNull $r.Body
+		if (-not $page -or $null -eq $page.toolkits) { throw "Could not read the AI Library on $HostName. Your user needs the Use AI Services, Use AI Chat, and Use MCP grants." }
+		$pages += $page
+		$count = @($page.toolkits).Count
+		$offset += $count
+		$total = if ($page.pageContext) { $page.pageContext.totalCount } else { $null }
+		if ($count -lt 50 -or ($null -ne $total -and $offset -ge $total)) { break }
+	}
+	$candidates = Get-CandidateToolkits $pages $ToolkitData $IncludeCustom
+
+	# Probe every toolkit at once: initialize, then initialized, then tools/list.
+	$http = Get-HttpClient
+	$accept = @{ Authorization = "Bearer $Token"; Accept = 'application/json, text/event-stream' }
+	$init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"domo-mcp-setup","version":"1"}}}'
+	$probes = foreach ($c in $candidates) {
+		[pscustomobject]@{ Id = $c.Id; Url = "$Base/mcp/toolkits/$($c.Id)"; Headers = $null; Task = $http.SendAsync((New-HttpRequest POST "$Base/mcp/toolkits/$($c.Id)" $init $null $accept)) }
+	}
+	foreach ($p in $probes) {
+		$r = Read-HttpResponse $p.Task
+		$h = $accept.Clone()
+		if ($r.Headers) {
+			$sid = $null
+			if ($r.Headers.TryGetValues('mcp-session-id', [ref]$sid)) { $h['mcp-session-id'] = @($sid)[0] }
+		}
+		$p.Headers = $h
+		$p.Task = $http.SendAsync((New-HttpRequest POST $p.Url '{"jsonrpc":"2.0","method":"notifications/initialized"}' $null $h))
+	}
+	foreach ($p in $probes) {
+		[void](Read-HttpResponse $p.Task)
+		$p.Task = $http.SendAsync((New-HttpRequest POST $p.Url '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' $null $p.Headers))
+	}
+	$counts = @{}
+	foreach ($p in $probes) { $counts[$p.Id] = Get-ToolCount (Read-HttpResponse $p.Task).Body }
+
+	$rows = @(Get-ServerRows $candidates $counts $ToolkitData $HostName $Suffix)
+	if (-not $rows.Count) { throw "No MCP toolkits on $HostName answered. Your user needs the Use AI Services, Use AI Chat, and Use MCP grants; ask a Domo admin." }
+	$rows
+}
+
+function Select-Toolkits($Rows, [string]$HostName, [bool]$All) {
+	$selected = @($Rows | ForEach-Object { $_.Type -ne 'CUSTOM' })
+	if ($All) { return $selected }
+	while ($true) {
+		Write-Host ''
+		Write-Host "MCP toolkits on ${HostName}:"
+		Write-Host ''
+		for ($i = 0; $i -lt $Rows.Count; $i++) {
+			$r = $Rows[$i]
+			$mark = if ($selected[$i]) { 'x' } else { ' ' }
+			Write-Host ('  [{0}] {1,2}  {2,-32} {3,-6} {4,3} tools  {5}' -f $mark, ($i + 1), $r.Label, $r.Status, $r.Tools, $r.Name)
+		}
+		Write-Host ''
+		$answer = Read-Host 'Type numbers to toggle (e.g. 2 5), a = all, n = none, Enter = continue'
+		if (-not $answer -or -not $answer.Trim()) { return $selected }
+		foreach ($tok in ($answer -split '[\s,]+' | Where-Object { $_ })) {
+			if ($tok -eq 'a') { for ($i = 0; $i -lt $selected.Count; $i++) { $selected[$i] = $true } }
+			elseif ($tok -eq 'n') { for ($i = 0; $i -lt $selected.Count; $i++) { $selected[$i] = $false } }
+			elseif ($tok -match '^[0-9]+$' -and [int]$tok -ge 1 -and [int]$tok -le $Rows.Count) { $selected[[int]$tok - 1] = -not $selected[[int]$tok - 1] }
+			else { Write-Host "  Ignored `"$tok`"." }
+		}
+	}
+}
+
+# --- Clients
+
+function Get-ClientFile([string]$Name) {
+	switch ($Name) {
+		'vscode' { Join-Path $env:APPDATA 'Code\User\mcp.json' }
+		'copilot-cli' { Join-Path $(if ($env:COPILOT_HOME) { $env:COPILOT_HOME } else { Join-Path $HOME '.copilot' }) 'mcp-config.json' }
+		'claude-code' { Join-Path $(if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { $HOME }) '.claude.json' }
+		'antigravity' { Join-Path $HOME '.gemini\config\mcp_config.json' }
+	}
+}
+function Get-ClientKey([string]$Name) { if ($Name -eq 'vscode') { 'servers' } else { 'mcpServers' } }
+function Get-ClientStyle([string]$Name) { switch ($Name) { 'antigravity' { 'url' } 'copilot-cli' { 'copilot' } default { 'type-url' } } }
+function Get-ClientLabel([string]$Name) {
+	switch ($Name) { 'vscode' { 'VS Code (GitHub Copilot)' } 'copilot-cli' { 'Copilot CLI' } 'claude-code' { 'Claude Code' } 'antigravity' { 'Antigravity' } }
+}
+
+function Resolve-Clients([string[]]$Names) {
+	$out = New-Object System.Collections.ArrayList
+	foreach ($n in ($Names -join ',') -split '[,\s]+' | Where-Object { $_ }) {
+		$expanded = switch ($n.ToLowerInvariant()) {
+			'copilot' { 'vscode', 'copilot-cli' }
+			{ $_ -in 'vscode', 'copilot-cli', 'claude-code', 'antigravity' } { $_ }
+			default { throw "Unknown client `"$n`". Choose from: copilot, vscode, copilot-cli, claude-code, antigravity." }
+		}
+		foreach ($e in $expanded) { if (-not $out.Contains($e)) { [void]$out.Add($e) } }
+	}
+	if (-not $out.Count) { [void]$out.Add('vscode'); [void]$out.Add('copilot-cli') }
+	, $out
+}
+
+function Write-ClientReport([string]$Name, [string]$Where, $Lines) {
+	Write-Host ''
+	Write-Host "$(Get-ClientLabel $Name): $Where"
+	foreach ($line in $Lines) {
+		$f = $line -split "`t"
+		switch ($f[0]) {
+			'added' { Write-Host "  + $($f[1])" -ForegroundColor Green }
+			'removed' { Write-Host "  - $($f[1])" -ForegroundColor Yellow }
+			'present' { Write-Host "  = $($f[1]) (already there)" }
+			'conflict' { Write-Host "  ! $($f[1]): skipped, that name already points at $($f[2])" -ForegroundColor Yellow }
+			'duplicate' { Write-Host "  ! $($f[1]): skipped, `"$($f[2])`" already uses the same URL" -ForegroundColor Yellow }
+			'backup' { Write-Host "  Backup: $($f[1])" }
+			'comments' { Write-Host '  Note: comments in this file were not kept; the backup above has them.' }
+		}
+	}
+}
+
+function Find-ClaudeCommand {
+	$cmd = Get-Command claude -ErrorAction SilentlyContinue | Select-Object -First 1
+	if ($cmd) { return $cmd.Source }
+	foreach ($p in (Join-Path $HOME '.local\bin\claude.exe'), (Join-Path $HOME '.claude\local\claude.exe')) { if (Test-Path -LiteralPath $p) { return $p } }
+	$null
+}
+
+# Claude Code owns .claude.json, so it is only read here; changes go through the claude command.
+function Get-ClaudeUserServers {
+	$cfg = Read-JsonFast (Get-ClientFile 'claude-code')
+	$servers = New-Object System.Collections.Specialized.OrderedDictionary
+	if ($cfg -isnot [System.Collections.IDictionary]) { return $servers }
+	# Windows PowerShell returns a generic Dictionary here, whose indexer throws on a missing key, so walk the keys.
+	$mcp = $null
+	foreach ($k in $cfg.Keys) { if ($k -ceq 'mcpServers') { $mcp = $cfg[$k] } }
+	if ($mcp -isnot [System.Collections.IDictionary]) { return $servers }
+	foreach ($k in $mcp.Keys) {
+		$e = New-Object System.Collections.Specialized.OrderedDictionary
+		$v = $mcp[$k]
+		if ($v -is [System.Collections.IDictionary]) { foreach ($vk in $v.Keys) { $e[[string]$vk] = $v[$vk] } }
+		$servers[[string]$k] = $e
+	}
+	$servers
+}
+
+function Set-ClaudeCode($Servers, [bool]$DryRun) {
+	$claude = Find-ClaudeCommand
+	if (-not $claude) { Write-Host ''; Write-Host 'Claude Code: skipped, the claude command was not found.'; return }
+	$existing = Get-ClaudeUserServers
+	$lines = @()
+	$toAdd = @()
+	foreach ($s in $Servers) {
+		if ($existing.Contains($s.Name)) {
+			$cur = Get-EntryUrl $existing[$s.Name]
+			if (Test-SameUrl $cur $s.Url) { $lines += "present`t$($s.Name)" } else { $lines += "conflict`t$($s.Name)`t$(if ($cur) { $cur } else { '(no url)' })" }
+			continue
+		}
+		$dup = $null
+		foreach ($n in @($existing.Keys)) { if (Test-SameUrl (Get-EntryUrl $existing[$n]) $s.Url) { $dup = $n; break } }
+		if ($dup) { $lines += "duplicate`t$($s.Name)`t$dup"; continue }
+		$lines += "added`t$($s.Name)`t$($s.Url)"
+		$toAdd += $s
+	}
+	Write-ClientReport 'claude-code' $(if ($DryRun) { 'would change user-scope servers' } else { 'user-scope servers' }) $lines
+	if ($DryRun) { return }
+	$added = @()
+	foreach ($s in $toAdd) {
+		$err = & $claude mcp add --transport http --scope user $s.Name $s.Url 2>&1
+		if ($LASTEXITCODE -eq 0) { $added += $s.Name } else { Write-Host "  ! $($s.Name): claude mcp add failed: $(@($err)[0])" -ForegroundColor Yellow }
+	}
+	if (-not $added.Count) { return }
+	$answer = Read-Host "Sign in to the $($added.Count) new Claude Code server(s) now? Each opens a browser tab. [Y/n]"
+	if ($answer -match '^[nN]') { return }
+	foreach ($name in $added) {
+		Write-Host "  Signing in to $name..."
+		& $claude mcp login $name
+		if ($LASTEXITCODE -ne 0) { Write-Host "  ! ${name}: sign-in did not finish; run: claude mcp login $name" -ForegroundColor Yellow }
+	}
+}
+
+function Remove-ClaudeCode([string]$HostName, [string]$Suffix, [bool]$DryRun) {
+	$claude = Find-ClaudeCommand
+	if (-not $claude) { Write-Host ''; Write-Host 'Claude Code: skipped, the claude command was not found.'; return }
+	$existing = Get-ClaudeUserServers
+	$prefix = "https://$HostName/mcp".ToLowerInvariant()
+	$pattern = '^domo-.+-' + [regex]::Escape($Suffix) + '$'
+	$names = @($existing.Keys | Where-Object {
+			$u = (Get-EntryUrl $existing[$_]).ToLowerInvariant().TrimEnd('/')
+			$_ -cmatch $pattern -and ($u -eq $prefix -or $u.StartsWith("$prefix/"))
+		})
+	Write-ClientReport 'claude-code' 'user-scope servers' @($names | ForEach-Object { "removed`t$_" })
+	if ($DryRun) { return }
+	foreach ($n in $names) {
+		[void](& $claude mcp remove --scope user $n 2>&1)
+		if ($LASTEXITCODE -ne 0) { Write-Host "  ! ${n}: claude mcp remove failed" -ForegroundColor Yellow }
+	}
+}
+
+function Write-NextSteps($Clients) {
+	Write-Host ''
+	Write-Host 'Next: sign in to each server in your client(s). Each Domo server asks once.'
+	foreach ($c in $Clients) {
+		switch ($c) {
+			'vscode' { Write-Host '  VS Code: open the Command Palette, run "MCP: List Servers", pick a domo-* server, and choose Start.' }
+			'copilot-cli' { Write-Host '  Copilot CLI: start copilot and run /mcp; it prompts you to sign in on first use.' }
+			'claude-code' { Write-Host '  Claude Code: run claude mcp login <name> for any server not signed in yet, or use /mcp.' }
+			'antigravity' { Write-Host '  Antigravity: open Customizations > MCP Servers and choose Authenticate on each domo-* server.' }
+		}
+	}
+}
+
+function Get-LocalToolkitData {
+	if ($PSCommandPath) {
+		$local = Join-Path (Split-Path -Parent $PSCommandPath) 'toolkits.json'
+		if (Test-Path -LiteralPath $local) { return (Get-ToolkitData $local) }
+	}
+	$r = Invoke-Http GET "$DomoMcpRepoRaw/toolkits.json"
+	if ($r.Status -eq 200) {
+		$tmp = [IO.Path]::GetTempFileName()
+		try { [IO.File]::WriteAllText($tmp, $r.Body); return (Get-ToolkitData $tmp) } finally { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
+	}
+	Write-Host 'Note: could not download toolkit names; using names derived from toolkit IDs.'
+	Get-ToolkitData $null
+}
+
+function Invoke-DomoMcpSetup {
+	param([string]$Instance, [string[]]$Client, [bool]$All, [bool]$IncludeCustom, [bool]$Remove, [bool]$DryRun)
+	if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) { throw 'This script is for Windows. On macOS, use setup.sh.' }
+	[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+	# Windows PowerShell allows only 2 connections per host by default, which would serialize the toolkit probes.
+	[Net.ServicePointManager]::DefaultConnectionLimit = [Math]::Max([Net.ServicePointManager]::DefaultConnectionLimit, 16)
+	$clients = Resolve-Clients $Client
+
+	if (-not $Instance) { $Instance = Read-Host 'Domo instance (for example acme.domo.com)' }
+	if (-not $Instance) { throw 'No instance given.' }
+	$hostName = ConvertTo-DomoHost $Instance
+	$base = "https://$hostName"
+	$suffix = Get-HostSuffix $hostName
+	$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+	if ($DryRun) { Write-Host 'Dry run: nothing will be written.' }
+
+	if ($Remove) {
+		foreach ($c in $clients) {
+			if ($c -eq 'claude-code') { Remove-ClaudeCode $hostName $suffix $DryRun; continue }
+			$file = Get-ClientFile $c
+			Write-ClientReport $c $file (Invoke-McpRemove $file (Get-ClientKey $c) $hostName $suffix (-not $DryRun) $stamp)
+		}
+		Write-Host ''
+		return
+	}
+
+	$meta = Invoke-Http GET "$base/.well-known/oauth-authorization-server"
+	if ($meta.Status -eq 0) { throw "Could not reach $hostName. Check the instance name and your network connection." }
+	$as = ConvertFrom-JsonOrNull $meta.Body
+	if (-not $as -or -not $as.registration_endpoint) { throw "$hostName does not look like a Domo instance with MCP sign-in." }
+
+	$toolkitData = Get-LocalToolkitData
+	try {
+		$token = Connect-Domo $base $hostName
+		$rows = @(Find-DomoToolkits $base $hostName $suffix $token $toolkitData $IncludeCustom)
+	}
+	finally { Remove-SignInClient }
+	$picked = @(Select-Toolkits $rows $hostName $All)
+	$selected = @(for ($i = 0; $i -lt $rows.Count; $i++) { if ($picked[$i]) { $rows[$i] } })
+	if (-not $selected.Count) { Write-Host 'No toolkits selected; nothing to do.'; return }
+
+	foreach ($c in $clients) {
+		if ($c -eq 'claude-code') { Set-ClaudeCode $selected $DryRun; continue }
+		$file = Get-ClientFile $c
+		Write-ClientReport $c $file (Invoke-McpMerge $file (Get-ClientKey $c) (Get-ClientStyle $c) (-not $DryRun) $stamp $selected)
+	}
+	if (-not $DryRun) { Write-NextSteps $clients }
+	Write-Host ''
+}
+
+if (-not $env:DOMO_MCP_SETUP_LIB) {
+	try {
+		Invoke-DomoMcpSetup -Instance $Instance -Client $Client -All $All.IsPresent -IncludeCustom $IncludeCustom.IsPresent -Remove $Remove.IsPresent -DryRun $DryRun.IsPresent
+	}
+	catch {
+		Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
+		# exit would close the window when this runs through irm | iex, so only set an exit code for -File runs.
+		if ($PSCommandPath) { exit 1 }
+	}
+}

@@ -1,0 +1,10 @@
+{
+  // Servers I use every day
+  "servers": {
+    "docs": {
+      "type": "http",
+      "url": "https://example.com/mcp" /* not a // comment */
+    }, // the last server
+  },
+  "note": "a // inside a string stays, and so does \"/* this */\"",
+}

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "other": {
+      "serverUrl": "https://other.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer abc"
+      }
+    },
+    "legacy-name": {
+      "serverUrl": "https://acme.domo.com/mcp/toolkits/alerts_toolkit"
+    }
+  }
+}

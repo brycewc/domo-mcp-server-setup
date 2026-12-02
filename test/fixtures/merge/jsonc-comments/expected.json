@@ -1,0 +1,17 @@
+{
+  "servers": {
+    "docs": {
+      "type": "http",
+      "url": "https://example.com/mcp"
+    },
+    "domo-basic-acme": {
+      "type": "http",
+      "url": "https://acme.domo.com/mcp"
+    },
+    "domo-alerts-acme": {
+      "type": "http",
+      "url": "https://acme.domo.com/mcp/toolkits/alerts_toolkit"
+    }
+  },
+  "note": "a // inside a string stays, and so does \"/* this */\""
+}

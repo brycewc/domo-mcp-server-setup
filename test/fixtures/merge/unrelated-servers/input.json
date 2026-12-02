@@ -1,0 +1,17 @@
+{
+	"servers": {
+		"github": {
+			"type": "http",
+			"url": "https://api.githubcopilot.com/mcp/"
+		},
+		"local-tool": {
+			"type": "stdio",
+			"command": "node",
+			"args": ["server.js", "--port", "3000"],
+			"env": { "DEBUG": "1" }
+		}
+	},
+	"inputs": [
+		{ "id": "token", "type": "promptString", "password": true }
+	]
+}

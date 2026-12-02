@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "domo-mcp": {
+      "type": "http",
+      "url": "https://ACME.domo.com/mcp/"
+    },
+    "domo-alerts-acme": {
+      "type": "http",
+      "url": "https://acme.domo.com/mcp/toolkits/alerts_toolkit"
+    }
+  }
+}

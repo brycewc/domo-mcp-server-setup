@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "domo-basic-acme": {
+      "type": "http",
+      "url": "https://acme.domo.com/mcp/toolkits/something_else"
+    }
+  }
+}

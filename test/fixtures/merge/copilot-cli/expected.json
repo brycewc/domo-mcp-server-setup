@@ -1,0 +1,28 @@
+{
+  "mcpServers": {
+    "playwright": {
+      "type": "local",
+      "command": "npx",
+      "args": [
+        "@playwright/mcp@latest"
+      ],
+      "tools": [
+        "*"
+      ]
+    },
+    "domo-basic-acme": {
+      "type": "http",
+      "url": "https://acme.domo.com/mcp",
+      "tools": [
+        "*"
+      ]
+    },
+    "domo-alerts-acme": {
+      "type": "http",
+      "url": "https://acme.domo.com/mcp/toolkits/alerts_toolkit",
+      "tools": [
+        "*"
+      ]
+    }
+  }
+}

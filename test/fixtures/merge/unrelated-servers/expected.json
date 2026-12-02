@@ -1,0 +1,35 @@
+{
+	"servers": {
+		"github": {
+			"type": "http",
+			"url": "https://api.githubcopilot.com/mcp/"
+		},
+		"local-tool": {
+			"type": "stdio",
+			"command": "node",
+			"args": [
+				"server.js",
+				"--port",
+				"3000"
+			],
+			"env": {
+				"DEBUG": "1"
+			}
+		},
+		"domo-basic-acme": {
+			"type": "http",
+			"url": "https://acme.domo.com/mcp"
+		},
+		"domo-alerts-acme": {
+			"type": "http",
+			"url": "https://acme.domo.com/mcp/toolkits/alerts_toolkit"
+		}
+	},
+	"inputs": [
+		{
+			"id": "token",
+			"type": "promptString",
+			"password": true
+		}
+	]
+}

@@ -1,0 +1,4 @@
+domo-basic-acme	https://acme.domo.com/mcp	Domo	GA	3	DOMO_PROVIDED
+domo-alerts-acme	https://acme.domo.com/mcp/toolkits/alerts_toolkit	Alerts	BETA	2	DOMO_PROVIDED
+domo-cards-acme	https://acme.domo.com/mcp/toolkits/full_card_toolkit	Cards	GA	1	DOMO_PROVIDED
+domo-data-dictionary-acme	https://acme.domo.com/mcp/toolkits/data_dictionary_toolkit	Data Dictionary	-	2	DOMO_PROVIDED

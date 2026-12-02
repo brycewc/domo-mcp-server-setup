@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ShellCheck
+        run: |
+          command -v shellcheck >/dev/null || brew install shellcheck
+          shellcheck -x setup.sh test/run-tests.sh
+      - name: Tests (macOS bash 3.2)
+        run: /bin/bash test/run-tests.sh
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./test/run-tests.ps1
+      - name: Tests (PowerShell 7)
+        shell: pwsh
+        run: ./test/run-tests.ps1
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $results = 'setup.ps1', 'test/run-tests.ps1' | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Settings ./PSScriptAnalyzerSettings.psd1 }
+          $results | Format-Table -AutoSize ScriptName, RuleName, Line, Message -Wrap
+          if ($results) { exit 1 }

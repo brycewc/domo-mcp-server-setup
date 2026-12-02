@@ -1,0 +1,17 @@
+{
+  "default": ["domo", "domo_basic_mcp"],
+  "legacy": ["app_layout_toolkit", "app_studio_content_toolkit"],
+  "names": {
+    "full_card_toolkit": "cards",
+    "app_studio_builder_toolkit": "app-studio",
+    "hopper_queues_toolkit": "task-center",
+    "odyssey_workflow_toolkit": "workflows",
+    "domo_documentation_toolkit": "documentation",
+    "sandbox_toolkit": "sandbox"
+  },
+  "unlisted": {
+    "data_dictionary_toolkit": "Data Dictionary",
+    "forms_toolkit": "Forms",
+    "publications_toolkit": "Domo Everywhere Publications"
+  }
+}
