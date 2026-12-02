@@ -18,7 +18,7 @@ Adds the MCP servers for every Domo toolkit on an instance to your AI client con
 Existing entries are never changed; each edited file is backed up first.
 
   instance               acme, acme.domo.com, or https://acme.domo.com (asked for if omitted)
-  -c, --client NAME      Client to configure; repeat or comma-separate. Default: copilot
+  -c, --client NAME      Client to configure; repeat or comma-separate. Asked for if omitted (Enter = copilot)
                            copilot      VS Code (GitHub Copilot), GitHub Copilot CLI, and GitHub Copilot desktop app
                            vscode       VS Code user mcp.json
                            copilot-cli  GitHub Copilot CLI and GitHub Copilot desktop app ~/.copilot/mcp-config.json
@@ -269,6 +269,42 @@ add_clients() {
 			*) die "Unknown client \"$c\". Choose from: copilot, vscode, copilot-cli, claude-code, antigravity." ;;
 		esac
 	done
+}
+
+client_choice() {
+	local answer tok out=''
+	answer=$(printf '%s' "$1" | tr ',' ' ' | tr '[:upper:]' '[:lower:]')
+	[ -n "${answer// /}" ] || answer=1
+	for tok in $answer; do
+		case $tok in
+			1) out="$out copilot" ;;
+			2) out="$out vscode" ;;
+			3) out="$out copilot-cli" ;;
+			4) out="$out claude-code" ;;
+			5) out="$out antigravity" ;;
+			copilot | vscode | copilot-cli | claude-code | antigravity) out="$out $tok" ;;
+			*) say "  No client \"$tok\"."; return 1 ;;
+		esac
+	done
+	printf '%s' "${out# }"
+}
+
+choose_clients() {
+	local picked
+	have_tty || { add_clients copilot; return; }
+	{
+		printf '\nWhich AI client should get the Domo servers?\n\n'
+		printf '  1  GitHub Copilot: VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app (default)\n'
+		printf '  2  VS Code (GitHub Copilot) only\n'
+		printf '  3  GitHub Copilot CLI and GitHub Copilot desktop app only\n'
+		printf '  4  Claude Code\n'
+		printf '  5  Antigravity\n\n'
+	} >/dev/tty
+	while :; do
+		ask "Type one or more numbers (e.g. 1 4), Enter = 1: "
+		picked=$(client_choice "$REPLY") && break
+	done
+	add_clients "$picked"
 }
 
 client_file() {
@@ -621,8 +657,6 @@ main() {
 		shift
 	done
 	[ "$(uname -s)" = Darwin ] || die "This script is for macOS. On Windows, use setup.ps1."
-	[ -n "$CLIENTS" ] || add_clients copilot
-	CLIENTS=$(printf '%s' "$CLIENTS" | tr ' ' '\n' | awk 'NF && !seen[$0]++' | tr '\n' ' ')
 
 	if [ -z "$INSTANCE" ]; then
 		ask "Domo instance (for example acme.domo.com): "
@@ -630,6 +664,8 @@ main() {
 	fi
 	[ -n "$INSTANCE" ] || die "No instance given."
 	HOST=$(normalize_host "$INSTANCE")
+	[ -n "$CLIENTS" ] || choose_clients
+	CLIENTS=$(printf '%s' "$CLIENTS" | tr ' ' '\n' | awk 'NF && !seen[$0]++' | tr '\n' ' ')
 	BASE="https://$HOST"
 	SUFFIX=$(host_suffix "$HOST")
 	STAMP=$(date +%Y%m%d-%H%M%S)

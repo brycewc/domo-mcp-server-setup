@@ -11,7 +11,8 @@ Runs on Windows PowerShell 5.1 and PowerShell 7.
 acme, acme.domo.com, or https://acme.domo.com. Asked for if omitted.
 
 .PARAMETER Client
-copilot (default: VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app), vscode, copilot-cli, claude-code, antigravity. Several allowed.
+copilot (VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app), vscode, copilot-cli, claude-code, antigravity. Several allowed.
+Asked for if omitted; pressing Enter picks copilot.
 
 .EXAMPLE
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/setup.ps1))) -Instance acme -Client claude-code
@@ -19,7 +20,7 @@ copilot (default: VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app), 
 [CmdletBinding()]
 param(
 	[Parameter(Position = 0)][string]$Instance,
-	[string[]]$Client = @('copilot'),
+	[string[]]$Client,
 	[switch]$All,
 	[switch]$IncludeCustom,
 	[switch]$Remove,
@@ -625,6 +626,39 @@ function Resolve-Clients([string[]]$Names) {
 	, $out
 }
 
+$script:ClientMenu = @(
+	[pscustomobject]@{ Name = 'copilot'; Label = 'GitHub Copilot: VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app (default)' }
+	[pscustomobject]@{ Name = 'vscode'; Label = 'VS Code (GitHub Copilot) only' }
+	[pscustomobject]@{ Name = 'copilot-cli'; Label = 'GitHub Copilot CLI and GitHub Copilot desktop app only' }
+	[pscustomobject]@{ Name = 'claude-code'; Label = 'Claude Code' }
+	[pscustomobject]@{ Name = 'antigravity'; Label = 'Antigravity' }
+)
+
+function ConvertFrom-ClientChoice([string]$Answer) {
+	if (-not $Answer -or -not $Answer.Trim()) { return , @($script:ClientMenu[0].Name) }
+	$names = @($script:ClientMenu | ForEach-Object { $_.Name })
+	$out = @()
+	foreach ($tok in ($Answer.ToLowerInvariant() -split '[\s,]+' | Where-Object { $_ })) {
+		if ($tok -match '^[0-9]+$' -and [int]$tok -ge 1 -and [int]$tok -le $names.Count) { $out += $names[[int]$tok - 1] }
+		elseif ($names -contains $tok) { $out += $tok }
+		else { throw "No client `"$tok`"." }
+	}
+	, $out
+}
+
+function Select-Clients {
+	if ([Console]::IsInputRedirected) { return , @($script:ClientMenu[0].Name) }
+	Write-Host ''
+	Write-Host 'Which AI client should get the Domo servers?'
+	Write-Host ''
+	for ($i = 0; $i -lt $script:ClientMenu.Count; $i++) { Write-Host ('  {0}  {1}' -f ($i + 1), $script:ClientMenu[$i].Label) }
+	Write-Host ''
+	while ($true) {
+		$answer = Read-Host 'Type one or more numbers (e.g. 1 4), Enter = 1'
+		try { return (ConvertFrom-ClientChoice $answer) } catch { Write-Host "  $($_.Exception.Message)" }
+	}
+}
+
 function Write-ClientReport([string]$Name, [string]$Where, $Lines) {
 	Write-Host ''
 	Write-Host "$(Get-ClientLabel $Name): $Where"
@@ -756,11 +790,12 @@ function Invoke-DomoMcpSetup {
 	[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 	# Windows PowerShell allows only 2 connections per host by default, which would serialize the toolkit probes.
 	[Net.ServicePointManager]::DefaultConnectionLimit = [Math]::Max([Net.ServicePointManager]::DefaultConnectionLimit, 16)
-	$clients = Resolve-Clients $Client
+	$clients = if ($Client) { Resolve-Clients $Client }
 
 	if (-not $Instance) { $Instance = Read-Host 'Domo instance (for example acme.domo.com)' }
 	if (-not $Instance) { throw 'No instance given.' }
 	$hostName = ConvertTo-DomoHost $Instance
+	if (-not $clients) { $clients = Resolve-Clients (Select-Clients) }
 	$base = "https://$hostName"
 	$suffix = Get-HostSuffix $hostName
 	$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'

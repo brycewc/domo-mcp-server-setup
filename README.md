@@ -27,9 +27,10 @@ curl -fsSL https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/
 irm https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/setup.ps1 | iex
 ```
 
-The script asks for your Domo instance (for example `acme` or `acme.domo.com`), then opens your browser so you can
-sign in to Domo. After that it lists the toolkits your instance offers, with all of them selected. Type numbers to
-turn toolkits on or off, then press Enter.
+The script asks for your Domo instance (for example `acme` or `acme.domo.com`), then which AI client to set up.
+Press Enter to set up GitHub Copilot (VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app), or type the
+numbers of the clients you use. It then opens your browser so you can sign in to Domo. After that it lists the
+toolkits your instance offers, with all of them selected. Type numbers to turn toolkits on or off, then press Enter.
 
 ### Options
 
@@ -48,7 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/
 | macOS | Windows | What it does |
 | --- | --- | --- |
 | `acme` (first argument) | `-Instance acme` | The Domo instance |
-| `--client NAME` | `-Client NAME` | Which client to set up: `copilot` (VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app, the default), `vscode`, `copilot-cli`, `claude-code`, `antigravity`. Repeat it or separate names with commas to set up several |
+| `--client NAME` | `-Client NAME` | Which client to set up: `copilot` (VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app, the default), `vscode`, `copilot-cli`, `claude-code`, `antigravity`. Repeat it or separate names with commas to set up several. Skips the client question |
 | `--all` | `-All` | Add every toolkit without showing the list |
 | `--include-custom` | `-IncludeCustom` | Also list your instance's custom toolkits (not selected by default) |
 | `--dry-run` | `-DryRun` | Show what would change, without changing anything |

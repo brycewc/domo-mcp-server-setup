@@ -111,6 +111,10 @@ try {
 	Write-Host 'clients'
 	Check 'copilot expands' ((Resolve-Clients @('copilot')) -join ' ') 'vscode copilot-cli'
 	Check 'comma list, deduped' ((Resolve-Clients @('claude-code,vscode', 'copilot')) -join ' ') 'claude-code vscode copilot-cli'
+	Check 'menu: Enter picks copilot' ((ConvertFrom-ClientChoice '') -join ' ') 'copilot'
+	Check 'menu: numbers and names' ((ConvertFrom-ClientChoice '4, 2 Antigravity') -join ' ') 'claude-code vscode antigravity'
+	$rejected = try { [void](ConvertFrom-ClientChoice '6'); 'accepted' } catch { 'rejected' }
+	Check 'menu: rejects 6' $rejected 'rejected'
 }
 finally {
 	Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue

@@ -77,5 +77,10 @@ check "code and state" "$(js callback "$TMP/cb")" "$(printf 'ok\ta/b\ts1')"
 printf 'GET /callback?error=access_denied&error_description=User+said+no HTTP/1.1\r\n' >"$TMP/cb"
 check "error" "$(js callback "$TMP/cb")" "$(printf 'error\taccess_denied: User said no')"
 
+echo "client menu"
+check "Enter picks copilot" "$(client_choice '')" copilot
+check "numbers and names" "$(client_choice '4, 2 Antigravity')" "claude-code vscode antigravity"
+if (client_choice '6' >/dev/null 2>&1); then bad "rejects 6"; else ok "rejects 6"; fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
