@@ -245,6 +245,17 @@ ask() {
 	IFS= read -r REPLY </dev/tty || REPLY=
 }
 
+claude_login() {
+	# Bun fails with EINVAL (kqueue) on a re-opened /dev/tty. Under curl | bash stdin is a pipe, so give claude a fresh pty via script(1).
+	if [ -t 0 ] && [ -t 1 ]; then
+		"$1" mcp login "$2"
+	elif command -v script >/dev/null 2>&1; then
+		script -q /dev/null "$1" mcp login "$2" </dev/tty >/dev/tty
+	else
+		"$1" mcp login "$2" </dev/tty >/dev/tty 2>&1
+	fi
+}
+
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 
 normalize_host() {
@@ -574,7 +585,7 @@ report() {
 	while IFS="	" read -r kind name detail; do
 		case $kind in
 			added) say "  + $name" ;;
-			removed) say "  - $name" ;;
+			removed) say "  - $name ($([ "$DRY_RUN" = 1 ] && printf 'would be removed' || printf removed))" ;;
 			present) say "  = $name (already there)" ;;
 			conflict) say "  ! $name: skipped, that name already points at $detail" ;;
 			duplicate) say "  ! $name: skipped, \"$detail\" already uses the same URL" ;;
@@ -606,7 +617,7 @@ configure_claude() {
 	case $REPLY in n* | N*) return ;; esac
 	while IFS= read -r name; do
 		say "  Signing in to $name..."
-		"$claude" mcp login "$name" </dev/tty >/dev/tty 2>&1 || say "  ! $name: sign-in did not finish; run: claude mcp login $name"
+		claude_login "$claude" "$name" || say "  ! $name: sign-in did not finish; run: claude mcp login $name"
 	done <"$WORK/claude-added.txt"
 }
 
@@ -630,11 +641,14 @@ next_steps() {
 		case $c in
 			vscode) say "  VS Code: open Chat in the sidebar, enter /mcp, then click the Authenticate button." ;;
 			copilot-cli)
-				say "  GitHub Copilot CLI: in the terminal, enter copilot to start the CLI, then enter /mcp. Arrow through each MCP server, press enter, then Authenticate (5)."
-				say "  GitHub Copilot desktop app: open Customize > Installed in the desktop app, then click Sign In next to each server."
+				say "  GitHub Copilot CLI: in the terminal, enter copilot to start the CLI, then enter /mcp. On each domo-* server using the arrow keys or mouse to navigate, press enter or click, then arrow to and select Authenticate or press 5."
+				say "  GitHub Copilot desktop app: open Customize > Installed in the desktop app, then click Sign In on each domo-* server."
 				;;
-			claude-code) say "  Claude Code: run claude mcp login <name> for any server not signed in yet, or use /mcp." ;;
-			antigravity) say "  Antigravity: open Customizations > MCP Servers and choose Authenticate on each domo-* server." ;;
+			claude-code) say "  Claude Code: in the terminal, enter claude to start the CLI, then enter /mcp. On each domo-* server using the arrow keys or mouse to navigate, press enter or click, then Authenticate." ;;
+			antigravity)
+				say "  Antigravity CLI: in the terminal, enter agy to start the CLI, then enter /mcp. On each domo-* server using the arrow keys to navigate, press enter, then Authenticate." 
+				say "  Antigravity desktop app or IDE: open Customizations > Installed > MCP Servers and click Authenticate on each domo-* server."
+				;;
 		esac
 	done
 }
@@ -658,12 +672,17 @@ main() {
 	done
 	[ "$(uname -s)" = Darwin ] || die "This script is for macOS. On Windows, use setup.ps1."
 
+	local asked=0
 	if [ -z "$INSTANCE" ]; then
 		ask "Domo instance (for example acme.domo.com): "
 		INSTANCE=$REPLY
+		asked=1
 	fi
 	[ -n "$INSTANCE" ] || die "No instance given."
 	HOST=$(normalize_host "$INSTANCE")
+	if [ "$asked" = 1 ]; then
+		if [ "$REMOVE" = 1 ]; then say "Removing MCP servers for https://$HOST"; else say "Setting up MCP for https://$HOST"; fi
+	fi
 	[ -n "$CLIENTS" ] || choose_clients
 	CLIENTS=$(printf '%s' "$CLIENTS" | tr ' ' '\n' | awk 'NF && !seen[$0]++' | tr '\n' ' ')
 	BASE="https://$HOST"

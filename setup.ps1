@@ -666,7 +666,7 @@ function Write-ClientReport([string]$Name, [string]$Where, $Lines) {
 		$f = $line -split "`t"
 		switch ($f[0]) {
 			'added' { Write-Host "  + $($f[1])" -ForegroundColor Green }
-			'removed' { Write-Host "  - $($f[1])" -ForegroundColor Yellow }
+			'removed' { Write-Host "  - $($f[1]) ($(if ($DryRun) { 'would be removed' } else { 'removed' }))" -ForegroundColor Yellow }
 			'present' { Write-Host "  = $($f[1]) (already there)" }
 			'conflict' { Write-Host "  ! $($f[1]): skipped, that name already points at $($f[2])" -ForegroundColor Yellow }
 			'duplicate' { Write-Host "  ! $($f[1]): skipped, `"$($f[2])`" already uses the same URL" -ForegroundColor Yellow }
@@ -761,11 +761,14 @@ function Write-NextSteps($Clients) {
 		switch ($c) {
 			'vscode' { Write-Host '  VS Code: open Chat in the sidebar, enter /mcp, then click the Authenticate button.' }
 			'copilot-cli' {
-				Write-Host '  GitHub Copilot CLI: in the terminal, enter copilot to start the CLI, then enter /mcp. Arrow through each MCP server, press enter, then Authenticate (5).'
-				Write-Host '  GitHub Copilot desktop app: open Customize > Installed in the desktop app, then click Sign In next to each server.'
+				Write-Host '  GitHub Copilot CLI: in the terminal, enter copilot to start the CLI, then enter /mcp. On each domo-* server using the arrow keys or mouse to navigate, press enter or click, then arrow to and select Authenticate or press 5.'
+				Write-Host '  GitHub Copilot desktop app: open Customize > Installed in the desktop app, then click Sign In on each domo-* server.'
 			}
-			'claude-code' { Write-Host '  Claude Code: run claude mcp login <name> for any server not signed in yet, or use /mcp.' }
-			'antigravity' { Write-Host '  Antigravity: open Customizations > MCP Servers and choose Authenticate on each domo-* server.' }
+			'claude-code' { Write-Host '  Claude Code: in the terminal, enter claude to start the CLI, then enter /mcp. On each domo-* server using the arrow keys or mouse to navigate, press enter or click, then Authenticate.' }
+			'antigravity' {
+				Write-Host '  Antigravity CLI: in the terminal, enter agy to start the CLI, then enter /mcp. On each domo-* server using the arrow keys to navigate, press enter, then Authenticate.'
+				Write-Host '  Antigravity desktop app or IDE: open Customizations > Installed > MCP Servers and click Authenticate on each domo-* server.'
+			}
 		}
 	}
 }
@@ -792,9 +795,11 @@ function Invoke-DomoMcpSetup {
 	[Net.ServicePointManager]::DefaultConnectionLimit = [Math]::Max([Net.ServicePointManager]::DefaultConnectionLimit, 16)
 	$clients = if ($Client) { Resolve-Clients $Client }
 
-	if (-not $Instance) { $Instance = Read-Host 'Domo instance (for example acme.domo.com)' }
+	$asked = -not $Instance
+	if ($asked) { $Instance = Read-Host 'Domo instance (for example acme.domo.com)' }
 	if (-not $Instance) { throw 'No instance given.' }
 	$hostName = ConvertTo-DomoHost $Instance
+	if ($asked) { Write-Host $(if ($Remove) { "Removing MCP servers for https://$hostName" } else { "Setting up MCP for https://$hostName" }) }
 	if (-not $clients) { $clients = Resolve-Clients (Select-Clients) }
 	$base = "https://$hostName"
 	$suffix = Get-HostSuffix $hostName
