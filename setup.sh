@@ -584,9 +584,9 @@ report() {
 	say ""
 	say "$(client_label "$client"): $2"
 	if [ "$REMOVE" = 1 ]; then
-		[ "$DRY_RUN" = 1 ] && say "  Would remove:" || say "  Removed:"
+		if [ "$DRY_RUN" = 1 ]; then say "  Would remove:"; else say "  Removed:"; fi
 	else
-		[ "$DRY_RUN" = 1 ] && say "  Would add (= already there):" || say "  Added (= already there):"
+		if [ "$DRY_RUN" = 1 ]; then say "  Would add (= already there):"; else say "  Added (= already there):"; fi
 	fi
 	while IFS="	" read -r kind name detail; do
 		case $kind in
