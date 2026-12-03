@@ -666,11 +666,13 @@ function Select-Clients {
 function Write-ClientReport([string]$Name, [string]$Where, $Lines) {
 	Write-Host ''
 	Write-Host "$(Get-ClientLabel $Name): $Where"
+	if ($Remove) { Write-Host $(if ($DryRun) { '  Would remove:' } else { '  Removed:' }) }
+	else { Write-Host $(if ($DryRun) { '  Would add (= already there):' } else { '  Added (= already there):' }) }
 	foreach ($line in $Lines) {
 		$f = $line -split "`t"
 		switch ($f[0]) {
 			'added' { Write-Host "  + $($f[1])" -ForegroundColor Green }
-			'removed' { Write-Host "  - $($f[1]) ($(if ($DryRun) { 'would be removed' } else { 'removed' }))" -ForegroundColor Yellow }
+			'removed' { Write-Host "  - $($f[1])" -ForegroundColor Yellow }
 			'present' { Write-Host "  = $($f[1]) (already there)" }
 			'conflict' { Write-Host "  ! $($f[1]): skipped, that name already points at $($f[2])" -ForegroundColor Yellow }
 			'duplicate' { Write-Host "  ! $($f[1]): skipped, `"$($f[2])`" already uses the same URL" -ForegroundColor Yellow }

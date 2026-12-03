@@ -583,10 +583,15 @@ report() {
 	local client=$1 kind name detail
 	say ""
 	say "$(client_label "$client"): $2"
+	if [ "$REMOVE" = 1 ]; then
+		[ "$DRY_RUN" = 1 ] && say "  Would remove:" || say "  Removed:"
+	else
+		[ "$DRY_RUN" = 1 ] && say "  Would add (= already there):" || say "  Added (= already there):"
+	fi
 	while IFS="	" read -r kind name detail; do
 		case $kind in
 			added) say "  + $name" ;;
-			removed) say "  - $name ($([ "$DRY_RUN" = 1 ] && printf 'would be removed' || printf removed))" ;;
+			removed) say "  - $name" ;;
 			present) say "  = $name (already there)" ;;
 			conflict) say "  ! $name: skipped, that name already points at $detail" ;;
 			duplicate) say "  ! $name: skipped, \"$detail\" already uses the same URL" ;;
