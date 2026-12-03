@@ -104,6 +104,11 @@ try {
 		Check "include custom = $c" $rows (Read-Text (Join-Path $fix "naming/expected-custom-$c.tsv"))
 	}
 
+	Write-Host 'http requests'
+	Add-Type -AssemblyName System.Net.Http
+	Check 'GET has no body' ($null -eq (New-HttpRequest GET 'https://acme.domo.com/' $null $null $null).Content) $true
+	Check 'POST keeps its JSON' (New-HttpRequest POST 'https://acme.domo.com/' '{}' $null $null).Content.ReadAsStringAsync().GetAwaiter().GetResult() '{}'
+
 	Write-Host 'sign-in callback'
 	Check 'code and state' (Get-CallbackResult 'GET /callback?code=a%2Fb&state=s1 HTTP/1.1') "ok`ta/b`ts1"
 	Check 'error' (Get-CallbackResult 'GET /callback?error=access_denied&error_description=User+said+no HTTP/1.1') "error`taccess_denied: User said no"

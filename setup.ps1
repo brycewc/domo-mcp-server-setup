@@ -404,7 +404,8 @@ function Get-HttpClient {
 
 function New-HttpRequest([string]$Method, [string]$Url, [string]$Json, $Form, [hashtable]$Headers) {
 	$req = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::new($Method)), $Url
-	if ($null -ne $Json) { $req.Content = New-Object System.Net.Http.StringContent $Json, ([Text.Encoding]::UTF8), 'application/json' }
+	# [string] turns $null into '', and Windows PowerShell fails any GET that carries a body, even an empty one.
+	if ($Json) { $req.Content = New-Object System.Net.Http.StringContent $Json, ([Text.Encoding]::UTF8), 'application/json' }
 	if ($null -ne $Form) {
 		$pairs = New-Object 'System.Collections.Generic.Dictionary[string,string]'
 		foreach ($k in $Form.Keys) { $pairs[$k] = [string]$Form[$k] }
@@ -415,7 +416,7 @@ function New-HttpRequest([string]$Method, [string]$Url, [string]$Json, $Form, [h
 }
 
 function Read-HttpResponse($Task) {
-	try { $resp = $Task.GetAwaiter().GetResult() } catch { return [pscustomobject]@{ Status = 0; Body = ''; Headers = $null; Error = $_.Exception.Message } }
+	try { $resp = $Task.GetAwaiter().GetResult() } catch { return [pscustomobject]@{ Status = 0; Body = ''; Headers = $null; Error = $_.Exception.GetBaseException().Message } }
 	$bytes = $resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
 	[pscustomobject]@{ Status = [int]$resp.StatusCode; Body = [Text.Encoding]::UTF8.GetString($bytes); Headers = $resp.Headers; Error = $null }
 }
@@ -832,7 +833,7 @@ function Invoke-DomoMcpSetup {
 	}
 	else {
 		$meta = Invoke-Http GET "$base/.well-known/oauth-authorization-server"
-		if ($meta.Status -eq 0) { throw "Could not reach $hostName. Check the instance name and your network connection." }
+		if ($meta.Status -eq 0) { throw "Could not reach $hostName ($($meta.Error)). Check the instance name and your network connection." }
 		$as = ConvertFrom-JsonOrNull $meta.Body
 		if (-not $as -or -not $as.registration_endpoint) { throw "$hostName does not look like a Domo instance with MCP sign-in." }
 
