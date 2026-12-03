@@ -726,9 +726,10 @@ function Set-ClaudeCode($Servers, [bool]$DryRun) {
 	Write-ClientReport 'claude-code' $(if ($DryRun) { 'would change user-scope servers' } else { 'user-scope servers' }) $lines
 	if ($DryRun) { return }
 	$added = @()
+	$failed = $false
 	foreach ($s in $toAdd) {
 		$err = & $claude mcp add --transport http --scope user $s.Name $s.Url 2>&1
-		if ($LASTEXITCODE -eq 0) { $added += $s.Name } else { Write-Host "  ! $($s.Name): claude mcp add failed: $(@($err)[0])" -ForegroundColor Yellow }
+		if ($LASTEXITCODE -eq 0) { $added += $s.Name } else { Write-Host "  ! $($s.Name): claude mcp add failed: $(@($err)[0])" -ForegroundColor Yellow; $failed = $true }
 	}
 	if (-not $added.Count) { return }
 	$answer = Read-Host "Sign in to the $($added.Count) new Claude Code server(s) now? Each opens a browser tab. [Y/n]"
@@ -736,8 +737,9 @@ function Set-ClaudeCode($Servers, [bool]$DryRun) {
 	foreach ($name in $added) {
 		Write-Host "  Signing in to $name..."
 		& $claude mcp login $name
-		if ($LASTEXITCODE -ne 0) { Write-Host "  ! ${name}: sign-in did not finish; run: claude mcp login $name" -ForegroundColor Yellow }
+		if ($LASTEXITCODE -ne 0) { Write-Host "  ! ${name}: sign-in did not finish; run: claude mcp login $name" -ForegroundColor Yellow; $failed = $true }
 	}
+	if (-not $failed) { $script:ClaudeSignedIn = $true }
 }
 
 function Remove-ClaudeCode([string]$HostName, [string]$Suffix, [bool]$DryRun) {
@@ -759,9 +761,11 @@ function Remove-ClaudeCode([string]$HostName, [string]$Suffix, [bool]$DryRun) {
 }
 
 function Write-NextSteps($Clients) {
+	$pending = @($Clients | Where-Object { -not ($_ -eq 'claude-code' -and $script:ClaudeSignedIn) })
+	if (-not $pending.Count) { return }
 	Write-Host ''
 	Write-Host 'Next: sign in to each server in your client(s). Each Domo server asks once.'
-	foreach ($c in $Clients) {
+	foreach ($c in $pending) {
 		switch ($c) {
 			'vscode' { Write-Host '  VS Code: open Chat in the sidebar, enter /mcp, then click the Authenticate button.' }
 			'copilot-cli' {
@@ -798,6 +802,7 @@ function Invoke-DomoMcpSetup {
 	# Windows PowerShell allows only 2 connections per host by default, which would serialize the toolkit probes.
 	[Net.ServicePointManager]::DefaultConnectionLimit = [Math]::Max([Net.ServicePointManager]::DefaultConnectionLimit, 16)
 	$clients = if ($Client) { Resolve-Clients $Client }
+	$script:ClaudeSignedIn = $false
 
 	$asked = -not $Instance
 	if ($asked) { $Instance = Read-Host 'Domo instance (for example acme.domo.com)' }

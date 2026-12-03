@@ -597,7 +597,7 @@ report() {
 }
 
 configure_claude() {
-	local file claude kind name url added=0
+	local file claude kind name url added=0 failed=0
 	file=$(client_file claude-code)
 	claude=$(find_claude) || { say ""; say "Claude Code: skipped, the claude command was not found."; return; }
 	js merge "$file" mcpServers type-url 0 "$STAMP" "$WORK/selected.tsv" >"$WORK/result-claude-code.tsv"
@@ -611,6 +611,7 @@ configure_claude() {
 			added=$((added + 1))
 		else
 			say "  ! $name: claude mcp add failed: $(head -1 "$WORK/claude.err")"
+			failed=1
 		fi
 	done <"$WORK/result-claude-code.tsv"
 	[ "$added" -gt 0 ] && have_tty || return 0
@@ -618,8 +619,9 @@ configure_claude() {
 	case $REPLY in n* | N*) return ;; esac
 	while IFS= read -r name; do
 		say "  Signing in to $name..."
-		claude_login "$claude" "$name" || say "  ! $name: sign-in did not finish; run: claude mcp login $name"
+		claude_login "$claude" "$name" || { say "  ! $name: sign-in did not finish; run: claude mcp login $name"; failed=1; }
 	done <"$WORK/claude-added.txt"
+	if [ "$failed" = 0 ]; then CLAUDE_SIGNED_IN=1; fi
 }
 
 remove_claude() {
@@ -635,10 +637,14 @@ remove_claude() {
 }
 
 next_steps() {
-	local c
+	local c pending=''
+	for c in $CLIENTS; do
+		[ "$c" = claude-code ] && [ "$CLAUDE_SIGNED_IN" = 1 ] || pending="$pending $c"
+	done
+	[ -n "$pending" ] || return 0
 	say ""
 	say "Next: sign in to each server in your client(s). Each Domo server asks once."
-	for c in $CLIENTS; do
+	for c in $pending; do
 		case $c in
 			vscode) say "  VS Code: open Chat in the sidebar, enter /mcp, then click the Authenticate button." ;;
 			copilot-cli)
@@ -655,7 +661,7 @@ next_steps() {
 }
 
 main() {
-	INSTANCE='' CLIENTS='' ALL=0 BASIC=0 INCLUDE_CUSTOM=0 REMOVE=0 DRY_RUN=0 LISTENER=''
+	INSTANCE='' CLIENTS='' ALL=0 BASIC=0 INCLUDE_CUSTOM=0 REMOVE=0 DRY_RUN=0 LISTENER='' CLAUDE_SIGNED_IN=0
 	while [ $# -gt 0 ]; do
 		case $1 in
 			-c | --client) [ $# -ge 2 ] || die "$1 needs a client name."; add_clients "$2"; shift ;;
