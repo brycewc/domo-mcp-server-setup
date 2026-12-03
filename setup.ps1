@@ -10,6 +10,9 @@ Runs on Windows PowerShell 5.1 and PowerShell 7.
 .PARAMETER Instance
 acme, acme.domo.com, or https://acme.domo.com. Asked for if omitted.
 
+.PARAMETER Basic
+Add only the basic Domo MCP server, skipping sign-in and toolkit discovery.
+
 .PARAMETER Client
 copilot (VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app), vscode, copilot-cli, claude-code, antigravity. Several allowed.
 Asked for if omitted; pressing Enter picks copilot.
@@ -22,6 +25,7 @@ param(
 	[Parameter(Position = 0)][string]$Instance,
 	[string[]]$Client,
 	[switch]$All,
+	[switch]$Basic,
 	[switch]$IncludeCustom,
 	[switch]$Remove,
 	[switch]$DryRun
@@ -788,7 +792,7 @@ function Get-LocalToolkitData {
 }
 
 function Invoke-DomoMcpSetup {
-	param([string]$Instance, [string[]]$Client, [bool]$All, [bool]$IncludeCustom, [bool]$Remove, [bool]$DryRun)
+	param([string]$Instance, [string[]]$Client, [bool]$All, [bool]$Basic, [bool]$IncludeCustom, [bool]$Remove, [bool]$DryRun)
 	if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) { throw 'This script is for Windows. On macOS, use setup.sh.' }
 	[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 	# Windows PowerShell allows only 2 connections per host by default, which would serialize the toolkit probes.
@@ -816,20 +820,25 @@ function Invoke-DomoMcpSetup {
 		return
 	}
 
-	$meta = Invoke-Http GET "$base/.well-known/oauth-authorization-server"
-	if ($meta.Status -eq 0) { throw "Could not reach $hostName. Check the instance name and your network connection." }
-	$as = ConvertFrom-JsonOrNull $meta.Body
-	if (-not $as -or -not $as.registration_endpoint) { throw "$hostName does not look like a Domo instance with MCP sign-in." }
-
-	$toolkitData = Get-LocalToolkitData
-	try {
-		$token = Connect-Domo $base $hostName
-		$rows = @(Find-DomoToolkits $base $hostName $suffix $token $toolkitData $IncludeCustom)
+	if ($Basic) {
+		$selected = @([pscustomobject]@{ Rank = 0; Name = "domo-basic-$suffix"; Url = "$base/mcp"; Label = 'Domo'; Status = '-'; Tools = '-'; Type = 'DOMO_PROVIDED' })
 	}
-	finally { Remove-SignInClient }
-	$picked = @(Select-Toolkits $rows $hostName $All)
-	$selected = @(for ($i = 0; $i -lt $rows.Count; $i++) { if ($picked[$i]) { $rows[$i] } })
-	if (-not $selected.Count) { Write-Host 'No toolkits selected; nothing to do.'; return }
+	else {
+		$meta = Invoke-Http GET "$base/.well-known/oauth-authorization-server"
+		if ($meta.Status -eq 0) { throw "Could not reach $hostName. Check the instance name and your network connection." }
+		$as = ConvertFrom-JsonOrNull $meta.Body
+		if (-not $as -or -not $as.registration_endpoint) { throw "$hostName does not look like a Domo instance with MCP sign-in." }
+
+		$toolkitData = Get-LocalToolkitData
+		try {
+			$token = Connect-Domo $base $hostName
+			$rows = @(Find-DomoToolkits $base $hostName $suffix $token $toolkitData $IncludeCustom)
+		}
+		finally { Remove-SignInClient }
+		$picked = @(Select-Toolkits $rows $hostName $All)
+		$selected = @(for ($i = 0; $i -lt $rows.Count; $i++) { if ($picked[$i]) { $rows[$i] } })
+		if (-not $selected.Count) { Write-Host 'No toolkits selected; nothing to do.'; return }
+	}
 
 	foreach ($c in $clients) {
 		if ($c -eq 'claude-code') { Set-ClaudeCode $selected $DryRun; continue }
@@ -842,7 +851,7 @@ function Invoke-DomoMcpSetup {
 
 if (-not $env:DOMO_MCP_SETUP_LIB) {
 	try {
-		Invoke-DomoMcpSetup -Instance $Instance -Client $Client -All $All.IsPresent -IncludeCustom $IncludeCustom.IsPresent -Remove $Remove.IsPresent -DryRun $DryRun.IsPresent
+		Invoke-DomoMcpSetup -Instance $Instance -Client $Client -All $All.IsPresent -Basic $Basic.IsPresent -IncludeCustom $IncludeCustom.IsPresent -Remove $Remove.IsPresent -DryRun $DryRun.IsPresent
 	}
 	catch {
 		Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red

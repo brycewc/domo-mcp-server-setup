@@ -25,6 +25,7 @@ Existing entries are never changed; each edited file is backed up first.
                            claude-code  Claude Code, user scope
                            antigravity  Antigravity ~/.gemini/config/mcp_config.json
       --all              Add every live toolkit without showing the checklist
+      --basic            Set up only the basic Domo MCP server (skips sign-in and toolkit discovery)
       --include-custom   Also offer the instance's custom toolkits (unchecked by default)
       --remove           Remove this instance's servers that this tool added
       --dry-run          Show what would change without writing anything
@@ -654,12 +655,13 @@ next_steps() {
 }
 
 main() {
-	INSTANCE='' CLIENTS='' ALL=0 INCLUDE_CUSTOM=0 REMOVE=0 DRY_RUN=0 LISTENER=''
+	INSTANCE='' CLIENTS='' ALL=0 BASIC=0 INCLUDE_CUSTOM=0 REMOVE=0 DRY_RUN=0 LISTENER=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 			-c | --client) [ $# -ge 2 ] || die "$1 needs a client name."; add_clients "$2"; shift ;;
 			--client=*) add_clients "${1#*=}" ;;
 			--all) ALL=1 ;;
+			--basic) BASIC=1 ;;
 			--include-custom) INCLUDE_CUSTOM=1 ;;
 			--remove) REMOVE=1 ;;
 			--dry-run) DRY_RUN=1 ;;
@@ -706,13 +708,17 @@ main() {
 		return
 	fi
 
-	check_instance
-	load_toolkit_data
-	sign_in
-	discover
-	release_client
-	choose
-	write_selected
+	if [ "$BASIC" = 1 ]; then
+		printf 'domo-basic-%s\thttps://%s/mcp\tDomo\t-\t-\tDOMO_PROVIDED\n' "$SUFFIX" "$HOST" >"$WORK/selected.tsv"
+	else
+		check_instance
+		load_toolkit_data
+		sign_in
+		discover
+		release_client
+		choose
+		write_selected
+	fi
 	for c in $CLIENTS; do
 		if [ "$c" = claude-code ]; then configure_claude; continue; fi
 		js merge "$(client_file "$c")" "$(client_key "$c")" "$(client_style "$c")" "$write" "$STAMP" "$WORK/selected.tsv" >"$WORK/result-$c.tsv"

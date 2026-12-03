@@ -51,6 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/
 | `acme` (first argument) | `-Instance acme` | The Domo instance |
 | `--client NAME` | `-Client NAME` | Which client to set up: `copilot` (VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app, the default), `vscode`, `copilot-cli`, `claude-code`, `antigravity`. Repeat it or separate names with commas to set up several. Skips the client question |
 | `--all` | `-All` | Add every toolkit without showing the list |
+| `--basic` | `-Basic` | Set up only the basic Domo MCP server, which every instance has. Skips the Domo sign-in and toolkit discovery |
 | `--include-custom` | `-IncludeCustom` | Also list your instance's custom toolkits (not selected by default) |
 | `--dry-run` | `-DryRun` | Show what would change, without changing anything |
 | `--remove` | `-Remove` | Remove this instance's servers that the script added |
