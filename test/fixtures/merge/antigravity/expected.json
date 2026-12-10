@@ -7,7 +7,7 @@
       }
     },
     "legacy-name": {
-      "serverUrl": "https://acme.domo.com/mcp/toolkits/alerts_toolkit"
+      "serverUrl": "https://acme.domo.com/mcp/toolkits?toolkitIds=alerts_toolkit,full_card_toolkit"
     },
     "domo-basic-acme": {
       "url": "https://acme.domo.com/mcp"

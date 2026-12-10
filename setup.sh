@@ -1,5 +1,5 @@
 #!/bin/bash
-# Adds a Domo instance's MCP toolkits to your AI client configs on macOS, without touching existing entries.
+# Adds a Domo instance's MCP servers to your AI client configs on macOS, without touching existing entries.
 # Runs on the bash 3.2 that ships with macOS; JSON work is done in JavaScript for Automation (osascript).
 set -eu
 
@@ -14,7 +14,7 @@ usage() {
 	cat <<'EOF'
 Usage: setup.sh [instance] [options]
 
-Adds the MCP servers for every Domo toolkit on an instance to your AI client config.
+Adds a Domo instance's MCP servers (basic, admin, automation, content, data) to your AI client config.
 Existing entries are never changed; each edited file is backed up first.
 
   instance               acme, acme.domo.com, or https://acme.domo.com (asked for if omitted)
@@ -24,9 +24,9 @@ Existing entries are never changed; each edited file is backed up first.
                            copilot-cli  GitHub Copilot CLI and GitHub Copilot desktop app ~/.copilot/mcp-config.json
                            claude-code  Claude Code, user scope
                            antigravity  Antigravity ~/.gemini/config/mcp_config.json
-      --all              Add every live toolkit without showing the checklist
+      --all              Add every server offered, admin included, without showing the checklist
       --basic            Set up only the basic Domo MCP server (skips sign-in and toolkit discovery)
-      --include-custom   Also offer the instance's custom toolkits (unchecked by default)
+      --include-custom   Also offer each of the instance's custom toolkits as its own server (unchecked by default)
       --remove           Remove this instance's servers that this tool added
       --dry-run          Show what would change without writing anything
   -h, --help             Show this help
@@ -90,7 +90,8 @@ function loadConfig(file, key) {
 }
 function saveConfig(file, key, c, stamp) {
 	const lines = [];
-	if (c.raw !== null) lines.push(['backup', backup(file, stamp)]);
+	// A file saved twice in one run keeps its first backup, which holds the original.
+	if (c.raw !== null && !exists(file + '.bak-' + stamp)) lines.push(['backup', backup(file, stamp)]);
 	if (c.comments) lines.push(['comments', file]);
 	c.cfg[key] = c.servers;
 	const eol = /\r\n/.test(c.raw || '') ? '\r\n' : '\n';
@@ -129,22 +130,25 @@ const commands = {
 		return 'ok\t' + (p.code || '') + '\t' + (p.state || '');
 	},
 	// candidates DIR TOOLKITS_JSON INCLUDE_CUSTOM: toolkits worth probing, as id, name, type, status.
+	// The basic and grouped toolkits are probed even when the catalog does not list them.
 	candidates(dir, tkFile, includeCustom) {
-		const data = (tkFile && JSON.parse(read(tkFile) || '{}')) || {};
-		const legacy = (data.legacy || []).map(x => x.toLowerCase());
-		const seen = {}, out = [];
-		const add = (id, name, type, status) => {
-			const k = String(id).toLowerCase();
-			if (seen[k] || legacy.includes(k) || !/^[A-Za-z0-9_.-]+$/.test(id)) return;
-			seen[k] = true; out.push([id, String(name || id).replace(/\s+/g, ' ').trim(), type, status || '-']);
-		};
+		const data = JSON.parse(read(tkFile) || '{}');
+		const catalog = {}, customs = [], seen = {}, out = [];
 		listDir(dir).filter(f => f.startsWith('catalog-')).forEach(f => {
 			(JSON.parse(read(dir + '/' + f)).toolkits || []).forEach(t => {
-				if (t.type === 'DOMO_PROVIDED' || (includeCustom === '1' && t.type === 'CUSTOM')) add(t.toolkitId, t.name, t.type, t.status);
+				catalog[String(t.toolkitId).toLowerCase()] = t;
+				if (includeCustom === '1' && t.type === 'CUSTOM') customs.push(t);
 			});
 		});
-		(data.default || []).forEach(id => add(id, 'Domo', 'DOMO_PROVIDED', ''));
-		Object.keys(data.unlisted || {}).forEach(id => add(id, data.unlisted[id], 'DOMO_PROVIDED', ''));
+		const add = (id, name, type, status) => {
+			const k = String(id).toLowerCase();
+			if (seen[k] || !/^[A-Za-z0-9_.-]+$/.test(id)) return;
+			seen[k] = true; out.push([id, String(name || id).replace(/\s+/g, ' ').trim(), type, status || '-']);
+		};
+		const addProvided = (id, fallback) => { const t = catalog[id.toLowerCase()] || {}; add(id, t.name || fallback, 'DOMO_PROVIDED', t.status); };
+		(data.default || []).forEach(id => addProvided(id, 'Domo'));
+		(data.groups || []).forEach(g => (g.toolkits || []).forEach(id => addProvided(id, id)));
+		customs.forEach(t => add(t.toolkitId, t.name, 'CUSTOM', t.status));
 		return out.map(r => r.join('\t')).join('\n');
 	},
 	// toolcounts DIR: tools/list result per probe file, -1 when the toolkit is not live.
@@ -159,35 +163,40 @@ const commands = {
 			return f.replace(/\.body$/, '') + '\t' + n;
 		}).join('\n');
 	},
-	// servers CANDIDATES COUNTS TOOLKITS_JSON HOST SUFFIX: live toolkits as name, url, label, status, tools, type.
+	// servers CANDIDATES COUNTS TOOLKITS_JSON HOST SUFFIX: servers to offer as name, url, label, tools, selected, toolkits.
+	// A group keeps only its live toolkits and is left out when none are live.
 	servers(candFile, countFile, tkFile, host, suffix) {
-		const data = (tkFile && JSON.parse(read(tkFile) || '{}')) || {};
-		const defaults = (data.default || []).map(x => x.toLowerCase());
-		const names = data.names || {};
-		const counts = {};
+		const data = JSON.parse(read(tkFile) || '{}');
+		const counts = {}, cand = {}, customs = [];
 		tsv(read(countFile)).forEach(r => { counts[r[0]] = +r[1]; });
-		const used = {}, rows = [];
-		let haveDefault = false;
 		tsv(read(candFile)).forEach(r => {
-			const id = r[0], tools = counts[id];
-			if (!(tools > 0)) return;
-			let short, url = 'https://' + host + '/mcp/toolkits/' + id;
-			if (defaults.includes(id.toLowerCase())) {
-				if (haveDefault) return;
-				haveDefault = true; short = 'basic'; url = 'https://' + host + '/mcp';
-			} else if (r[2] === 'CUSTOM') {
-				short = r[1].toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'custom';
-			} else {
-				short = names[id] || names[id.toLowerCase()] || id.toLowerCase().replace(/_toolkit$/, '').replace(/_/g, '-');
-			}
+			const c = { id: r[0], name: r[1], type: r[2], status: r[3] };
+			if (!(counts[c.id] > 0)) return;
+			cand[c.id.toLowerCase()] = c;
+			if (c.type === 'CUSTOM') customs.push(c);
+		});
+		const live = ids => (ids || []).map(id => cand[id.toLowerCase()]).filter(c => c && c.type !== 'CUSTOM');
+		const label = c => c.name + (/^(-|GA)?$/.test(c.status) ? '' : ' (' + c.status.toLowerCase() + ')');
+		const used = {}, rows = [];
+		const add = (short, url, title, toolkits, selected, detail) => {
 			let name = 'domo-' + short + '-' + suffix, n = 2;
 			while (used[name]) name = 'domo-' + short + '-' + (n++) + '-' + suffix;
 			used[name] = true;
-			const rank = short === 'basic' && url.endsWith('/mcp') ? 0 : r[2] === 'CUSTOM' ? 2 : 1;
-			rows.push({ rank: rank, cols: [name, url, r[1], r[3], tools, r[2]] });
+			const tools = toolkits.reduce((s, c) => s + counts[c.id], 0);
+			rows.push([name, url, title, tools, selected ? 1 : 0, detail || toolkits.map(label).join(', ')]);
+		};
+		const basic = live(data.default)[0];
+		if (basic) add('basic', 'https://' + host + '/mcp', 'Basic', [basic], true);
+		(data.groups || []).forEach(g => {
+			const toolkits = live(g.toolkits);
+			if (!toolkits.length) return;
+			add(g.name, 'https://' + host + '/mcp/toolkits?toolkitIds=' + toolkits.map(c => c.id).join(','), g.label || g.name, toolkits, g.selected !== false);
 		});
-		rows.sort((a, b) => a.rank - b.rank || a.cols[2].localeCompare(b.cols[2]));
-		return rows.map(x => x.cols.join('\t')).join('\n');
+		customs.sort((a, b) => a.name.localeCompare(b.name)).forEach(c => {
+			const short = c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'custom';
+			add(short, 'https://' + host + '/mcp/toolkits/' + c.id, c.name, [c], false, 'Custom toolkit' + label(c).slice(c.name.length));
+		});
+		return rows.map(r => r.join('\t')).join('\n');
 	},
 	// merge FILE KEY STYLE WRITE STAMP SERVERS: add servers whose name and URL are both new.
 	merge(file, key, style, doWrite, stamp, serverFile) {
@@ -207,16 +216,21 @@ const commands = {
 		if (added && doWrite === '1') out.push.apply(out, saveConfig(file, key, c, stamp));
 		return out.map(r => r.join('\t')).join('\n');
 	},
-	// remove FILE KEY HOST SUFFIX WRITE STAMP: drop entries this tool would have named, pointing at HOST.
-	remove(file, key, host, suffix, doWrite, stamp) {
+	// remove FILE KEY HOST SUFFIX WRITE STAMP [OLD]: drop entries this tool would have named, pointing at HOST.
+	// With OLD = 1, only the one-server-per-toolkit entries earlier versions added for Domo-provided toolkits.
+	remove(file, key, host, suffix, doWrite, stamp, onlyOld) {
 		if (!exists(file)) return '';
 		const c = loadConfig(file, key), out = [];
 		const esc = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 		const re = new RegExp('^domo-.+-' + esc + '$');
 		const prefix = ('https://' + host + '/mcp').toLowerCase();
+		// Custom toolkit IDs are UUIDs, and custom toolkits still get one server each.
+		const old = /^\/toolkits\/(?![0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)[^/?#]+$/;
 		Object.keys(c.servers).forEach(n => {
 			const u = entryUrl(c.servers[n]).toLowerCase().replace(/\/+$/, '');
-			if (re.test(n) && (u === prefix || u.startsWith(prefix + '/'))) { delete c.servers[n]; out.push(['removed', n]); }
+			if (!re.test(n) || !(u === prefix || u.startsWith(prefix + '/'))) return;
+			if (onlyOld === '1' && !old.test(u.slice(prefix.length))) return;
+			delete c.servers[n]; out.push(['removed', n]);
 		});
 		if (out.length && doWrite === '1') out.push.apply(out, saveConfig(file, key, c, stamp));
 		return out.map(r => r.join('\t')).join('\n');
@@ -522,29 +536,29 @@ load_toolkit_data() {
 	elif curl -fsS --max-time 15 "$REPO_RAW/toolkits.json" -o "$WORK/toolkits.json" 2>/dev/null; then
 		TOOLKITS_JSON="$WORK/toolkits.json"
 	else
-		say "Note: could not download toolkit names; using names derived from toolkit IDs."
-		TOOLKITS_JSON=
+		die "Could not download the toolkit groups from $REPO_RAW/toolkits.json. Run again, or use --basic."
 	fi
 }
 
 choose() {
-	local n i name url label status tools type mark answer tok
+	local n i name url label tools selected toolkits mark answer tok
 	n=$(wc -l <"$WORK/servers.tsv" | tr -d ' ')
 	SELECTED=()
 	i=0
-	while IFS="	" read -r name url label status tools type; do
-		[ "$type" = CUSTOM ] && SELECTED[i]=0 || SELECTED[i]=1
+	while IFS="	" read -r name url label tools selected toolkits; do
+		[ "$ALL" = 1 ] && SELECTED[i]=1 || SELECTED[i]=$selected
 		i=$((i + 1))
 	done <"$WORK/servers.tsv"
 	[ "$ALL" = 1 ] && return
 
 	while :; do
 		{
-			printf '\nMCP toolkits on %s:\n\n' "$HOST"
+			printf '\nMCP servers for %s:\n\n' "$HOST"
 			i=0
-			while IFS="	" read -r name url label status tools type; do
+			while IFS="	" read -r name url label tools selected toolkits; do
 				[ "${SELECTED[i]}" = 1 ] && mark=x || mark=' '
-				printf '  [%s] %2d  %-32s %-6s %3s tools  %s\n' "$mark" $((i + 1)) "$label" "$status" "$tools" "$name"
+				printf '  [%s] %2d  %-24s %4s tools  %s\n' "$mark" $((i + 1)) "$label" "$tools" "$name"
+				printf '          %s\n' "$toolkits"
 				i=$((i + 1))
 			done <"$WORK/servers.tsv"
 			printf '\n'
@@ -561,7 +575,7 @@ choose() {
 					if [ "$tok" -ge 1 ] && [ "$tok" -le "$n" ]; then
 						[ "${SELECTED[tok - 1]}" = 1 ] && SELECTED[tok - 1]=0 || SELECTED[tok - 1]=1
 					else
-						say "  No toolkit $tok."
+						say "  No server $tok."
 					fi
 					;;
 			esac
@@ -576,14 +590,14 @@ write_selected() {
 		[ "${SELECTED[i]}" = 1 ] && printf '%s\n' "$line" >>"$WORK/selected.tsv"
 		i=$((i + 1))
 	done <"$WORK/servers.tsv"
-	[ -s "$WORK/selected.tsv" ] || { say "No toolkits selected; nothing to do."; exit 0; }
+	[ -s "$WORK/selected.tsv" ] || { say "No servers selected; nothing to do."; exit 0; }
 }
 
 report() {
-	local client=$1 kind name detail
+	local client=$1 mode=${3:-} kind name detail
 	say ""
 	say "$(client_label "$client"): $2"
-	if [ "$REMOVE" = 1 ]; then
+	if [ "$REMOVE" = 1 ] || [ "$mode" = remove ]; then
 		if [ "$DRY_RUN" = 1 ]; then say "  Would remove:"; else say "  Removed:"; fi
 	else
 		if [ "$DRY_RUN" = 1 ]; then say "  Would add (= already there):"; else say "  Added (= already there):"; fi
@@ -630,15 +644,44 @@ configure_claude() {
 }
 
 remove_claude() {
-	local file claude kind name
+	local file claude kind name only_old=${1:-0}
 	file=$(client_file claude-code)
 	claude=$(find_claude) || { say ""; say "Claude Code: skipped, the claude command was not found."; return; }
-	js remove "$file" mcpServers "$HOST" "$SUFFIX" 0 "$STAMP" >"$WORK/result-claude-code.tsv"
-	report claude-code "user-scope servers" <"$WORK/result-claude-code.tsv"
+	js remove "$file" mcpServers "$HOST" "$SUFFIX" 0 "$STAMP" "$only_old" >"$WORK/result-claude-code.tsv"
+	report claude-code "user-scope servers" remove <"$WORK/result-claude-code.tsv"
 	[ "$DRY_RUN" = 1 ] && return
 	while IFS="	" read -r kind name; do
 		[ "$kind" = removed ] && { "$claude" mcp remove --scope user "$name" >/dev/null 2>&1 || say "  ! $name: claude mcp remove failed"; }
 	done <"$WORK/result-claude-code.tsv"
+}
+
+# Earlier versions added one server per Domo toolkit. Keeping those next to the grouped servers loads every tool twice.
+offer_old_removal() {
+	local c total=0
+	: >"$WORK/old-clients"
+	for c in $CLIENTS; do
+		if [ "$c" = claude-code ]; then find_claude >/dev/null || continue; fi
+		js remove "$(client_file "$c")" "$(client_key "$c")" "$HOST" "$SUFFIX" 0 "$STAMP" 1 >"$WORK/old-$c.tsv"
+		[ -s "$WORK/old-$c.tsv" ] || continue
+		printf '%s\n' "$c" >>"$WORK/old-clients"
+		total=$((total + $(wc -l <"$WORK/old-$c.tsv")))
+	done
+	[ "$total" -gt 0 ] || return 0
+	say ""
+	say "Found $total server(s) from an earlier version of this setup, which added one server per toolkit:"
+	while IFS= read -r c; do
+		say "  $(client_label "$c"): $(cut -f2 "$WORK/old-$c.tsv" | paste -sd ' ' -)"
+	done <"$WORK/old-clients"
+	say "The new servers include the same toolkits, so keeping both would load those tools twice."
+	if [ "$DRY_RUN" = 1 ]; then say "A real run would offer to remove them first."; return; fi
+	have_tty || { say "Keeping them, since there is no terminal to ask on. To remove them, run again with --remove first."; return; }
+	ask "Remove them first? [Y/n] "
+	case $REPLY in n* | N*) return ;; esac
+	while IFS= read -r c; do
+		if [ "$c" = claude-code ]; then remove_claude 1; continue; fi
+		js remove "$(client_file "$c")" "$(client_key "$c")" "$HOST" "$SUFFIX" 1 "$STAMP" 1 >"$WORK/result-$c.tsv"
+		report "$c" "$(client_file "$c")" remove <"$WORK/result-$c.tsv"
+	done <"$WORK/old-clients"
 }
 
 next_steps() {
@@ -720,7 +763,7 @@ main() {
 	fi
 
 	if [ "$BASIC" = 1 ]; then
-		printf 'domo-basic-%s\thttps://%s/mcp\tDomo\t-\t-\tDOMO_PROVIDED\n' "$SUFFIX" "$HOST" >"$WORK/selected.tsv"
+		printf 'domo-basic-%s\thttps://%s/mcp\tBasic\t-\t1\tDomo\n' "$SUFFIX" "$HOST" >"$WORK/selected.tsv"
 	else
 		check_instance
 		load_toolkit_data
@@ -729,6 +772,7 @@ main() {
 		release_client
 		choose
 		write_selected
+		offer_old_removal
 	fi
 	for c in $CLIENTS; do
 		if [ "$c" = claude-code ]; then configure_claude; continue; fi

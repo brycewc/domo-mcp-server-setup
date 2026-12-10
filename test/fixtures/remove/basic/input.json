@@ -12,6 +12,10 @@
       "type": "http",
       "url": "https://acme.domo.com/mcp/toolkits/alerts_toolkit"
     },
+    "domo-data-acme": {
+      "type": "http",
+      "url": "https://acme.domo.com/mcp/toolkits?toolkitIds=appdb_toolkit,dataset_toolkit"
+    },
     "domo-basic-other": {
       "type": "http",
       "url": "https://other.domo.com/mcp"

@@ -54,14 +54,17 @@ done
 echo "remove"
 for dir in "$FIX"/remove/*/; do
 	name=$(basename "$dir")
-	read -r key host suffix <"$dir/case"
+	read -r key host suffix only <"$dir/case"
+	[ "${only:-}" = old ] && old=1 || old=0
 	file="$TMP/remove-$name/config.json"
 	mkdir -p "$(dirname "$file")"
 	cp "$dir/input.json" "$file"
-	out=$(js remove "$file" "$key" "$host" "$suffix" 1 t1)
+	out=$(js remove "$file" "$key" "$host" "$suffix" 1 t1 "$old")
 	check "$name: results" "$(printf '%s\n' "$out" | kinds)" "$(cat "$dir/expected.txt")"
 	check "$name: file" "$(cat "$file")" "$(cat "$dir/expected.json")"
-	check "$name: missing file is fine" "$(js remove "$TMP/none.json" "$key" "$host" "$suffix" 1 t1)" ""
+	check "$name: missing file is fine" "$(js remove "$TMP/none.json" "$key" "$host" "$suffix" 1 t1 "$old")" ""
+	js merge "$file" "$key" type-url 1 t1 "$FIX/merge/servers.tsv" >/dev/null
+	check "$name: a second save in the same run keeps the original backup" "$(cat "$file.bak-t1")" "$(cat "$dir/input.json")"
 done
 
 echo "discovery naming"

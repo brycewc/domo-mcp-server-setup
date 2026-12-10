@@ -1,8 +1,8 @@
 # Domo MCP server setup
 
-Adds every Domo MCP toolkit on your Domo instance to your AI tools in one step. You give it your instance name,
-sign in to Domo once, pick toolkits from a list, and it adds them to your MCP settings.
-Nothing already in your settings is changed or removed.
+Adds your Domo instance's MCP toolkits to your AI tools in one step, grouped into a few MCP servers. You give it
+your instance name, sign in to Domo once, pick the servers you want from a list, and it adds them to your MCP
+settings. Nothing already in your settings is changed or removed.
 
 Works on macOS and Windows with nothing to install. Supported clients:
 
@@ -30,7 +30,20 @@ irm https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/setup.p
 The script asks for your Domo instance (for example `acme` or `acme.domo.com`), then which AI client to set up.
 Press Enter to set up GitHub Copilot (VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app), or type the
 numbers of the clients you use. It then opens your browser so you can sign in to Domo. After that it lists the
-toolkits your instance offers, with all of them selected. Type numbers to turn toolkits on or off, then press Enter.
+servers below, showing the toolkits each one includes on your instance. Type numbers to turn servers on or off,
+then press Enter.
+
+| Server | Toolkits | Selected by default |
+| --- | --- | --- |
+| Basic | `domo` | Yes |
+| Admin | `user_admin_toolkit` | No |
+| Automation | `code_engine_toolkit`, `hopper_queues_toolkit`, `odyssey_workflow_toolkit` | Yes |
+| Content | `alerts_toolkit`, `app_studio_builder_toolkit`, `full_card_toolkit`, `embed_toolkit`, `meta_agent_toolkit`, `report_toolkit`, `sandbox_toolkit`, `workspaces_toolkit` | Yes |
+| Data | `appdb_toolkit`, `dataset_toolkit`, `magic_etl_toolkit` | Yes |
+
+Each toolkit is in only one server, so your AI tool never loads the same tools twice. A toolkit your instance
+doesn't have, or that your Domo user can't use, is left out of its server. A server with none of its toolkits
+available isn't offered.
 
 ### Options
 
@@ -50,16 +63,16 @@ curl -fsSL https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/
 | --- | --- | --- |
 | `acme` (first argument) | `-Instance acme` | The Domo instance |
 | `--client NAME` | `-Client NAME` | Which client to set up: `copilot` (VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app, the default), `vscode`, `copilot-cli`, `claude-code`, `antigravity`. Repeat it or separate names with commas to set up several. Skips the client question |
-| `--all` | `-All` | Add every toolkit without showing the list |
+| `--all` | `-All` | Add every server in the list, Admin included, without showing the list |
 | `--basic` | `-Basic` | Set up only the basic Domo MCP server, which every instance has. Skips the Domo sign-in and toolkit discovery |
-| `--include-custom` | `-IncludeCustom` | Also list your instance's custom toolkits (not selected by default) |
+| `--include-custom` | `-IncludeCustom` | Also list each of your instance's custom toolkits as its own server (not selected by default) |
 | `--dry-run` | `-DryRun` | Show what would change, without changing anything |
 | `--remove` | `-Remove` | Remove this instance's servers that the script added |
 
 ## After it runs: sign in to each server
 
-Each Domo toolkit is its own MCP server, and your AI tool signs in to each one the first time it connects. You're
-already signed in to Domo in your browser, so each one usually takes a single click to approve.
+Your AI tool signs in to each Domo server the first time it connects. You're already signed in to Domo in your
+browser, so each one usually takes a single click to approve.
 
 - **VS Code:** open **Chat** in the sidebar, enter `/mcp`, then click the **Authenticate** button.
 - **GitHub Copilot CLI:** in the terminal, enter `copilot` to start the CLI, then enter `/mcp`. Arrow through each
@@ -75,19 +88,22 @@ already signed in to Domo in your browser, so each one usually takes a single cl
 - It only adds servers. A server whose name is already taken, or whose URL is already set up under another name, is
   skipped and reported.
 - Before changing a file, it saves a copy next to it named `<file>.bak-<date>-<time>`.
-- Running it again adds only what's missing.
-- `--remove` deletes only servers whose name follows the script's pattern (`domo-<toolkit>-<instance>`) and that
-  point at that instance.
+- Running it again adds only what's missing. If an earlier version of the script added one server per toolkit, run
+  it with `--remove` first, then again without it, so the old servers don't duplicate the grouped ones.
+- `--remove` deletes only servers whose name follows the script's pattern (`domo-<server>-<instance>`) and that
+  point at that instance. That includes the one-server-per-toolkit entries earlier versions added.
 - VS Code allows comments in `mcp.json`. If your file has comments, they aren't kept in the updated file; the
   backup still has them.
 
-Server names follow the pattern `domo-<toolkit>-<instance>`, such as `domo-cards-acme`. The main Domo MCP server is
-`domo-basic-<instance>`.
+Server names follow the pattern `domo-<server>-<instance>`, such as `domo-content-acme`. The main Domo MCP server
+is `domo-basic-<instance>`. A grouped server's URL lists its toolkits, for example
+`https://acme.domo.com/mcp/toolkits?toolkitIds=appdb_toolkit,dataset_toolkit,magic_etl_toolkit`.
 
 ## How it finds your toolkits
 
 The script signs in with the same OAuth flow your AI tools use, then reads your instance's AI Library and asks each
-Domo-provided toolkit for its tool list. Only toolkits that answer, and that your Domo user can use, are offered.
+toolkit in the groups for its tool list. Only toolkits that answer, and that your Domo user can use, go into a
+server's URL.
 Your sign-in is used only while the script runs and is never saved. Once it has the toolkit list, the script signs
 out and deletes the temporary sign-in client it registered with Domo.
 
@@ -107,8 +123,9 @@ out and deletes the temporary sign-in client it registered with Domo.
 
 `setup.sh` (bash 3.2, as shipped with macOS) and `setup.ps1` (Windows PowerShell 5.1 and PowerShell 7) do the same
 work and produce the same files. `setup.sh` does its JSON work in JavaScript for Automation (`osascript`), so it needs
-no `jq` or Python. `toolkits.json` holds naming rules and toolkits the AI Library doesn't list. Both scripts read it
-from this repo at run time. Notes on Domo's OAuth and MCP behavior are in [docs/oauth-notes.md](docs/oauth-notes.md).
+no `jq` or Python. `toolkits.json` defines the servers: the basic server's toolkit IDs, then each group's name,
+label, toolkit IDs, and whether it is selected by default (`"selected": false` to leave it off). Both scripts read it
+from this repo at run time, so changing a group needs no script change. Notes on Domo's OAuth and MCP behavior are in [docs/oauth-notes.md](docs/oauth-notes.md).
 
 Both test suites run the same fixtures in `test/fixtures`:
 

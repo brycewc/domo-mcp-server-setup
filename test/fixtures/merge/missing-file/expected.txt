@@ -1,2 +1,2 @@
 added domo-basic-acme
-added domo-alerts-acme
+added domo-content-acme

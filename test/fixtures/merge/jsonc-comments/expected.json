@@ -8,9 +8,9 @@
       "type": "http",
       "url": "https://acme.domo.com/mcp"
     },
-    "domo-alerts-acme": {
+    "domo-content-acme": {
       "type": "http",
-      "url": "https://acme.domo.com/mcp/toolkits/alerts_toolkit"
+      "url": "https://acme.domo.com/mcp/toolkits?toolkitIds=alerts_toolkit,full_card_toolkit"
     }
   },
   "note": "a // inside a string stays, and so does \"/* this */\""

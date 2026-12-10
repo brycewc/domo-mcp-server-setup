@@ -1,2 +1,2 @@
-domo-basic-acme	https://acme.domo.com/mcp	Domo	GA	6	DOMO_PROVIDED
-domo-alerts-acme	https://acme.domo.com/mcp/toolkits/alerts_toolkit	Alerts	BETA	11	DOMO_PROVIDED
+domo-basic-acme	https://acme.domo.com/mcp	Basic	6	1	Domo
+domo-content-acme	https://acme.domo.com/mcp/toolkits?toolkitIds=alerts_toolkit,full_card_toolkit	Content	11	1	Alerts (beta), Cards

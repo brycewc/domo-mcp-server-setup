@@ -1,17 +1,35 @@
 {
   "default": ["domo", "domo_basic_mcp"],
-  "legacy": ["app_layout_toolkit", "app_studio_content_toolkit"],
-  "names": {
-    "full_card_toolkit": "cards",
-    "app_studio_builder_toolkit": "app-studio",
-    "hopper_queues_toolkit": "task-center",
-    "odyssey_workflow_toolkit": "workflows",
-    "domo_documentation_toolkit": "documentation",
-    "sandbox_toolkit": "sandbox"
-  },
-  "unlisted": {
-    "data_dictionary_toolkit": "Data Dictionary",
-    "forms_toolkit": "Forms",
-    "publications_toolkit": "Domo Everywhere Publications"
-  }
+  "groups": [
+    {
+      "name": "admin",
+      "label": "Admin",
+      "selected": false,
+      "toolkits": ["user_admin_toolkit"]
+    },
+    {
+      "name": "automation",
+      "label": "Automation",
+      "toolkits": ["code_engine_toolkit", "hopper_queues_toolkit", "odyssey_workflow_toolkit"]
+    },
+    {
+      "name": "content",
+      "label": "Content",
+      "toolkits": [
+        "alerts_toolkit",
+        "app_studio_builder_toolkit",
+        "full_card_toolkit",
+        "embed_toolkit",
+        "meta_agent_toolkit",
+        "report_toolkit",
+        "sandbox_toolkit",
+        "workspaces_toolkit"
+      ]
+    },
+    {
+      "name": "data",
+      "label": "Data",
+      "toolkits": ["appdb_toolkit", "dataset_toolkit", "magic_etl_toolkit"]
+    }
+  ]
 }

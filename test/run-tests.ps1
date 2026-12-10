@@ -35,7 +35,7 @@ function Read-ServerTsv([string]$Path) {
 	foreach ($line in (Read-Text $Path) -split "`n") {
 		if (-not $line) { continue }
 		$f = $line -split "`t"
-		[pscustomobject]@{ Name = $f[0]; Url = $f[1]; Label = $f[2]; Status = $f[3]; Tools = $f[4]; Type = $f[5] }
+		[pscustomobject]@{ Name = $f[0]; Url = $f[1]; Label = $f[2]; Tools = $f[3]; Selected = $f[4] -eq '1'; Toolkits = $f[5] }
 	}
 }
 
@@ -82,15 +82,19 @@ try {
 	Write-Host 'remove'
 	foreach ($dir in Get-ChildItem -Directory (Join-Path $fix 'remove') | Sort-Object Name) {
 		$name = $dir.Name
-		$key, $hostName, $suffix = (Read-Text (Join-Path $dir.FullName 'case')) -split ' '
+		$key, $hostName, $suffix, $only = (Read-Text (Join-Path $dir.FullName 'case')) -split ' '
+		$old = $only -eq 'old'
 		$caseDir = Join-Path $tmp "remove-$name"
 		[void](New-Item -ItemType Directory -Path $caseDir)
 		$file = Join-Path $caseDir 'config.json'
-		Copy-Item -LiteralPath (Join-Path $dir.FullName 'input.json') -Destination $file
-		$out = @(Invoke-McpRemove $file $key $hostName $suffix $true 't1')
+		$input_ = Join-Path $dir.FullName 'input.json'
+		Copy-Item -LiteralPath $input_ -Destination $file
+		$out = @(Invoke-McpRemove $file $key $hostName $suffix $true 't1' $old)
 		Check "${name}: results" (Get-Kinds $out) (Read-Text (Join-Path $dir.FullName 'expected.txt'))
 		Check "${name}: file" (Read-Text $file) (Read-Text (Join-Path $dir.FullName 'expected.json'))
-		Check "${name}: missing file is fine" @(Invoke-McpRemove (Join-Path $tmp 'none.json') $key $hostName $suffix $true 't1').Count 0
+		Check "${name}: missing file is fine" @(Invoke-McpRemove (Join-Path $tmp 'none.json') $key $hostName $suffix $true 't1' $old).Count 0
+		[void](Invoke-McpMerge $file $key 'type-url' $true 't1' $servers)
+		Check "${name}: a second save in the same run keeps the original backup" (Read-Text "$file.bak-t1") (Read-Text $input_)
 	}
 
 	Write-Host 'discovery naming'

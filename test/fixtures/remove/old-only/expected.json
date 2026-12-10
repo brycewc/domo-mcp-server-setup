@@ -1,0 +1,28 @@
+{
+  "mcpServers": {
+    "github": {
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp"
+    },
+    "domo-basic-acme": {
+      "type": "http",
+      "url": "https://acme.domo.com/mcp"
+    },
+    "domo-data-acme": {
+      "type": "http",
+      "url": "https://acme.domo.com/mcp/toolkits?toolkitIds=appdb_toolkit,dataset_toolkit"
+    },
+    "domo-web-scraper-acme": {
+      "type": "http",
+      "url": "https://acme.domo.com/mcp/toolkits/5b9c592e-4da2-462c-9c0d-70f424978132"
+    },
+    "domo-alerts-other": {
+      "type": "http",
+      "url": "https://other.domo.com/mcp/toolkits/alerts_toolkit"
+    },
+    "my-alerts-acme": {
+      "type": "http",
+      "url": "https://acme.domo.com/mcp/toolkits/alerts_toolkit"
+    }
+  }
+}

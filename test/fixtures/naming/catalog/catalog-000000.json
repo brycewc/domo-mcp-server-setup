@@ -6,7 +6,8 @@
     { "type": "DOMO_PROVIDED", "toolkitId": "full_card_toolkit", "name": "Cards", "status": "GA" },
     { "type": "DOMO_PROVIDED", "toolkitId": "app_layout_toolkit", "name": "App Layout", "status": "GA" },
     { "type": "DOMO_PROVIDED", "toolkitId": "magic_etl_toolkit", "name": "Magic ETL", "status": "ALPHA" },
+    { "type": "DOMO_PROVIDED", "toolkitId": "dataset_toolkit", "name": "DataSets", "status": "GA" },
     { "type": "CUSTOM", "toolkitId": "bad id/../x", "name": "Bad", "status": "GA" }
   ],
-  "pageContext": { "count": 7, "totalCount": 7, "offset": 0 }
+  "pageContext": { "count": 8, "totalCount": 8, "offset": 0 }
 }

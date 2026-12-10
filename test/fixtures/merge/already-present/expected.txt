@@ -1,2 +1,2 @@
 present domo-basic-acme
-present domo-alerts-acme
+present domo-content-acme

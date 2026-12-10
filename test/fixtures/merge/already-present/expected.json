@@ -1,6 +1,6 @@
 {
     "mcpServers": {
         "domo-basic-acme": {"type": "http", "url": "https://acme.domo.com/mcp"},
-        "domo-alerts-acme": {"type": "http", "url": "https://acme.domo.com/mcp/toolkits/alerts_toolkit"}
+        "domo-content-acme": {"type": "http", "url": "https://acme.domo.com/mcp/toolkits?toolkitIds=alerts_toolkit,full_card_toolkit"}
     }
 }

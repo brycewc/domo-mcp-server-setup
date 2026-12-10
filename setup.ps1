@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-Adds the MCP servers for every Domo toolkit on an instance to your AI client config, on Windows.
+Adds a Domo instance's MCP servers (basic, admin, automation, content, data) to your AI client config, on Windows.
 
 .DESCRIPTION
-Signs in to the Domo instance once, finds its live MCP toolkits, lets you pick them from a checklist, and adds them
-to the chosen clients. Existing entries are never changed; each edited file is backed up first.
+Signs in to the Domo instance once, finds its live MCP toolkits, offers the grouped servers that have any of them
+in a checklist, and adds the chosen ones to the chosen clients. Existing entries are never changed; each edited
+file is backed up first.
 Runs on Windows PowerShell 5.1 and PowerShell 7.
 
 .PARAMETER Instance
@@ -195,8 +196,9 @@ function Write-TextFileAtomic([string]$File, [string]$Text) {
 
 function Save-McpConfig([string]$File, [string]$Key, $Config, [string]$Stamp) {
 	$lines = @()
-	if ($null -ne $Config.Raw) {
-		$backup = "$File.bak-$Stamp"
+	$backup = "$File.bak-$Stamp"
+	# A file saved twice in one run keeps its first backup, which holds the original.
+	if ($null -ne $Config.Raw -and -not (Test-Path -LiteralPath $backup)) {
 		Copy-Item -LiteralPath $File -Destination $backup
 		$lines += "backup`t$backup"
 	}
@@ -250,16 +252,22 @@ function Invoke-McpMerge([string]$File, [string]$Key, [string]$Style, [bool]$Wri
 	$out
 }
 
-# Drops entries this tool would have named (domo-*-<suffix>) that point at the instance.
-function Invoke-McpRemove([string]$File, [string]$Key, [string]$HostName, [string]$Suffix, [bool]$Write, [string]$Stamp) {
+# True for server names and URLs this tool would have added for the instance. With $OnlyOld, only the
+# one-server-per-toolkit entries earlier versions added for Domo-provided toolkits.
+function Test-OwnServer([string]$Name, $Entry, [string]$HostName, [string]$Suffix, [bool]$OnlyOld) {
+	$prefix = "https://$HostName/mcp".ToLowerInvariant()
+	$u = (Get-EntryUrl $Entry).ToLowerInvariant().TrimEnd('/')
+	if ($Name -cnotmatch ('^domo-.+-' + [regex]::Escape($Suffix) + '$') -or -not ($u -eq $prefix -or $u.StartsWith("$prefix/"))) { return $false }
+	# Custom toolkit IDs are UUIDs, and custom toolkits still get one server each.
+	-not $OnlyOld -or $u.Substring($prefix.Length) -cmatch '^/toolkits/(?![0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)[^/?#]+$'
+}
+
+function Invoke-McpRemove([string]$File, [string]$Key, [string]$HostName, [string]$Suffix, [bool]$Write, [string]$Stamp, [bool]$OnlyOld = $false) {
 	if (-not (Test-Path -LiteralPath $File)) { return @() }
 	$c = Read-McpConfig $File $Key
 	$out = @()
-	$prefix = "https://$HostName/mcp".ToLowerInvariant()
-	$pattern = '^domo-.+-' + [regex]::Escape($Suffix) + '$'
 	foreach ($n in @($c.Servers.Keys)) {
-		$u = (Get-EntryUrl $c.Servers[$n]).ToLowerInvariant().TrimEnd('/')
-		if ($n -cmatch $pattern -and ($u -eq $prefix -or $u.StartsWith("$prefix/"))) {
+		if (Test-OwnServer $n $c.Servers[$n] $HostName $Suffix $OnlyOld) {
 			$c.Servers.Remove($n)
 			$out += "removed`t$n"
 		}
@@ -293,37 +301,50 @@ function Get-HostSuffix([string]$HostName) {
 }
 
 function Get-ToolkitData([string]$Path) {
-	if (-not $Path) { return @{ default = @(); legacy = @(); names = @{}; unlisted = @{} } }
 	$d = ConvertFrom-JsonText ([IO.File]::ReadAllText($Path))
+	$groups = foreach ($g in $(if ($d.Contains('groups')) { @($d['groups']) } else { @() })) {
+		[pscustomobject]@{
+			Name     = [string]$g['name']
+			Label    = $(if ($g['label']) { [string]$g['label'] } else { [string]$g['name'] })
+			Selected = $g['selected'] -ne $false
+			Toolkits = @($(if ($g.Contains('toolkits')) { $g['toolkits'] }))
+		}
+	}
 	@{
-		default  = $(if ($d.Contains('default')) { @($d['default']) } else { @() })
-		legacy   = $(if ($d.Contains('legacy')) { @($d['legacy']) } else { @() })
-		names    = $(if ($d.Contains('names')) { $d['names'] } else { @{} })
-		unlisted = $(if ($d.Contains('unlisted')) { $d['unlisted'] } else { @{} })
+		default = $(if ($d.Contains('default')) { @($d['default']) } else { @() })
+		groups  = @($groups)
 	}
 }
 
-# Toolkits worth probing: catalog pages (ConvertFrom-Json objects) plus the default and unlisted IDs.
+# Toolkits worth probing: the basic and grouped IDs (listed in the catalog or not), plus custom toolkits if asked.
 function Get-CandidateToolkits($Pages, $ToolkitData, [bool]$IncludeCustom) {
-	$legacy = @($ToolkitData.legacy | ForEach-Object { $_.ToLowerInvariant() })
+	$catalog = @{}
+	$customs = @()
+	foreach ($page in $Pages) {
+		foreach ($t in @($page.toolkits)) {
+			if ($null -eq $t) { continue }
+			$catalog[([string]$t.toolkitId).ToLowerInvariant()] = $t
+			if ($IncludeCustom -and $t.type -eq 'CUSTOM') { $customs += $t }
+		}
+	}
 	$seen = @{}
 	$out = New-Object System.Collections.ArrayList
 	$add = {
 		param($Id, $Name, $Type, $Status)
 		$k = ([string]$Id).ToLowerInvariant()
-		if ($seen.ContainsKey($k) -or $legacy -contains $k -or ([string]$Id) -cnotmatch '^[A-Za-z0-9_.-]+$') { return }
+		if ($seen.ContainsKey($k) -or ([string]$Id) -cnotmatch '^[A-Za-z0-9_.-]+$') { return }
 		$seen[$k] = $true
 		$label = if ($Name) { ([string]$Name -replace '\s+', ' ').Trim() } else { [string]$Id }
 		[void]$out.Add([pscustomobject]@{ Id = [string]$Id; Name = $label; Type = $Type; Status = $(if ($Status) { [string]$Status } else { '-' }) })
 	}
-	foreach ($page in $Pages) {
-		foreach ($t in @($page.toolkits)) {
-			if ($null -eq $t) { continue }
-			if ($t.type -eq 'DOMO_PROVIDED' -or ($IncludeCustom -and $t.type -eq 'CUSTOM')) { & $add $t.toolkitId $t.name $t.type $t.status }
-		}
+	$addProvided = {
+		param($Id, $Fallback)
+		$t = $catalog[([string]$Id).ToLowerInvariant()]
+		if ($t) { & $add $Id $(if ($t.name) { $t.name } else { $Fallback }) 'DOMO_PROVIDED' $t.status } else { & $add $Id $Fallback 'DOMO_PROVIDED' '' }
 	}
-	foreach ($id in $ToolkitData.default) { & $add $id 'Domo' 'DOMO_PROVIDED' '' }
-	foreach ($id in @($ToolkitData.unlisted.Keys)) { & $add $id $ToolkitData.unlisted[$id] 'DOMO_PROVIDED' '' }
+	foreach ($id in $ToolkitData.default) { & $addProvided $id 'Domo' }
+	foreach ($g in $ToolkitData.groups) { foreach ($id in $g.Toolkits) { & $addProvided $id $id } }
+	foreach ($t in $customs) { & $add $t.toolkitId $t.name 'CUSTOM' $t.status }
 	, $out
 }
 
@@ -338,44 +359,49 @@ function Get-ToolCount([string]$Body) {
 	-1
 }
 
-# Live toolkits as server rows: Name, Url, Label, Status, Tools, Type.
+function Get-ToolkitLabel($Toolkit) {
+	if ($Toolkit.Status -in '-', '', 'GA') { $Toolkit.Name } else { "$($Toolkit.Name) ($($Toolkit.Status.ToLowerInvariant()))" }
+}
+
+# Servers to offer: Name, Url, Label, Tools, Selected, Toolkits. A group keeps only its live toolkits and is
+# left out when none are live.
 function Get-ServerRows($Candidates, $Counts, $ToolkitData, [string]$HostName, [string]$Suffix) {
-	$defaults = @($ToolkitData.default | ForEach-Object { $_.ToLowerInvariant() })
-	$used = @{}
-	$haveDefault = $false
-	$rows = foreach ($c in $Candidates) {
-		$tools = $Counts[$c.Id]
-		if (-not ($tools -gt 0)) { continue }
-		$url = "https://$HostName/mcp/toolkits/$($c.Id)"
-		if ($defaults -contains $c.Id.ToLowerInvariant()) {
-			if ($haveDefault) { continue }
-			$haveDefault = $true
-			$short = 'basic'
-			$url = "https://$HostName/mcp"
-			$rank = 0
-		}
-		elseif ($c.Type -eq 'CUSTOM') {
-			$short = ($c.Name.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
-			if (-not $short) { $short = 'custom' }
-			$rank = 2
-		}
-		else {
-			$short = $ToolkitData.names[$c.Id]
-			if (-not $short) { $short = $ToolkitData.names[$c.Id.ToLowerInvariant()] }
-			if (-not $short) { $short = ($c.Id.ToLowerInvariant() -replace '_toolkit$', '') -replace '_', '-' }
-			$rank = 1
-		}
-		$name = "domo-$short-$Suffix"
-		$n = 2
-		while ($used.ContainsKey($name)) { $name = "domo-$short-$n-$Suffix"; $n++ }
-		$used[$name] = $true
-		[pscustomobject]@{ Rank = $rank; Name = $name; Url = $url; Label = $c.Name; Status = $c.Status; Tools = $tools; Type = $c.Type }
+	$live = @{}
+	$customs = @()
+	foreach ($c in $Candidates) {
+		if (-not ($Counts[$c.Id] -gt 0)) { continue }
+		$live[$c.Id.ToLowerInvariant()] = $c
+		if ($c.Type -eq 'CUSTOM') { $customs += $c }
 	}
-	@($rows | Sort-Object Rank, Label)
+	$provided = { param($Ids) @(foreach ($id in $Ids) { $c = $live[([string]$id).ToLowerInvariant()]; if ($c -and $c.Type -ne 'CUSTOM') { $c } }) }
+	$used = @{}
+	$new = {
+		param($Short, $Url, $Label, $Toolkits, $Selected, $Detail)
+		$name = "domo-$Short-$Suffix"
+		$n = 2
+		while ($used.ContainsKey($name)) { $name = "domo-$Short-$n-$Suffix"; $n++ }
+		$used[$name] = $true
+		$tools = 0
+		foreach ($t in $Toolkits) { $tools += $Counts[$t.Id] }
+		if (-not $Detail) { $Detail = (@($Toolkits | ForEach-Object { Get-ToolkitLabel $_ }) -join ', ') }
+		[pscustomobject]@{ Name = $name; Url = $Url; Label = $Label; Tools = $tools; Selected = $Selected; Toolkits = $Detail }
+	}
+	$basic = @(& $provided $ToolkitData.default)
+	if ($basic.Count) { & $new 'basic' "https://$HostName/mcp" 'Basic' @($basic[0]) $true }
+	foreach ($g in $ToolkitData.groups) {
+		$toolkits = @(& $provided $g.Toolkits)
+		if (-not $toolkits.Count) { continue }
+		& $new $g.Name "https://$HostName/mcp/toolkits?toolkitIds=$(@($toolkits | ForEach-Object { $_.Id }) -join ',')" $g.Label $toolkits $g.Selected
+	}
+	foreach ($c in @($customs | Sort-Object Name)) {
+		$short = ($c.Name.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
+		if (-not $short) { $short = 'custom' }
+		& $new $short "https://$HostName/mcp/toolkits/$($c.Id)" $c.Name @($c) $false ('Custom toolkit' + (Get-ToolkitLabel $c).Substring($c.Name.Length))
+	}
 }
 
 function Format-ServerRow($Row) {
-	@($Row.Name, $Row.Url, $Row.Label, $Row.Status, $Row.Tools, $Row.Type) -join "`t"
+	@($Row.Name, $Row.Url, $Row.Label, $Row.Tools, $(if ($Row.Selected) { 1 } else { 0 }), $Row.Toolkits) -join "`t"
 }
 
 # Parses the loopback request line: ok<TAB>code<TAB>state, or error<TAB>message.
@@ -577,17 +603,18 @@ function Find-DomoToolkits([string]$Base, [string]$HostName, [string]$Suffix, [s
 	$rows
 }
 
-function Select-Toolkits($Rows, [string]$HostName, [bool]$All) {
-	$selected = @($Rows | ForEach-Object { $_.Type -ne 'CUSTOM' })
+function Select-Servers($Rows, [string]$HostName, [bool]$All) {
+	$selected = @($Rows | ForEach-Object { $All -or $_.Selected })
 	if ($All) { return $selected }
 	while ($true) {
 		Write-Host ''
-		Write-Host "MCP toolkits on ${HostName}:"
+		Write-Host "MCP servers for ${HostName}:"
 		Write-Host ''
 		for ($i = 0; $i -lt $Rows.Count; $i++) {
 			$r = $Rows[$i]
 			$mark = if ($selected[$i]) { 'x' } else { ' ' }
-			Write-Host ('  [{0}] {1,2}  {2,-32} {3,-6} {4,3} tools  {5}' -f $mark, ($i + 1), $r.Label, $r.Status, $r.Tools, $r.Name)
+			Write-Host ('  [{0}] {1,2}  {2,-24} {3,4} tools  {4}' -f $mark, ($i + 1), $r.Label, $r.Tools, $r.Name)
+			Write-Host "          $($r.Toolkits)"
 		}
 		Write-Host ''
 		$answer = Read-Host 'Type numbers to toggle (e.g. 2 5), a = all, n = none, Enter = continue'
@@ -664,10 +691,10 @@ function Select-Clients {
 	}
 }
 
-function Write-ClientReport([string]$Name, [string]$Where, $Lines) {
+function Write-ClientReport([string]$Name, [string]$Where, $Lines, [bool]$Removing = $Remove) {
 	Write-Host ''
 	Write-Host "$(Get-ClientLabel $Name): $Where"
-	if ($Remove) { Write-Host $(if ($DryRun) { '  Would remove:' } else { '  Removed:' }) }
+	if ($Removing) { Write-Host $(if ($DryRun) { '  Would remove:' } else { '  Removed:' }) }
 	else { Write-Host $(if ($DryRun) { '  Would add (= already there):' } else { '  Added (= already there):' }) }
 	foreach ($line in $Lines) {
 		$f = $line -split "`t"
@@ -745,21 +772,51 @@ function Set-ClaudeCode($Servers, [bool]$DryRun) {
 	if (-not $failed) { $script:ClaudeSignedIn = $true }
 }
 
-function Remove-ClaudeCode([string]$HostName, [string]$Suffix, [bool]$DryRun) {
+function Get-ClaudeOwnServers([string]$HostName, [string]$Suffix, [bool]$OnlyOld) {
+	$existing = Get-ClaudeUserServers
+	@($existing.Keys | Where-Object { Test-OwnServer $_ $existing[$_] $HostName $Suffix $OnlyOld })
+}
+
+function Remove-ClaudeCode([string]$HostName, [string]$Suffix, [bool]$DryRun, [bool]$OnlyOld = $false) {
 	$claude = Find-ClaudeCommand
 	if (-not $claude) { Write-Host ''; Write-Host 'Claude Code: skipped, the claude command was not found.'; return }
-	$existing = Get-ClaudeUserServers
-	$prefix = "https://$HostName/mcp".ToLowerInvariant()
-	$pattern = '^domo-.+-' + [regex]::Escape($Suffix) + '$'
-	$names = @($existing.Keys | Where-Object {
-			$u = (Get-EntryUrl $existing[$_]).ToLowerInvariant().TrimEnd('/')
-			$_ -cmatch $pattern -and ($u -eq $prefix -or $u.StartsWith("$prefix/"))
-		})
-	Write-ClientReport 'claude-code' 'user-scope servers' @($names | ForEach-Object { "removed`t$_" })
+	$names = Get-ClaudeOwnServers $HostName $Suffix $OnlyOld
+	Write-ClientReport 'claude-code' 'user-scope servers' @($names | ForEach-Object { "removed`t$_" }) $true
 	if ($DryRun) { return }
 	foreach ($n in $names) {
 		[void](& $claude mcp remove --scope user $n 2>&1)
 		if ($LASTEXITCODE -ne 0) { Write-Host "  ! ${n}: claude mcp remove failed" -ForegroundColor Yellow }
+	}
+}
+
+# Earlier versions added one server per Domo toolkit. Keeping those next to the grouped servers loads every tool twice.
+function Invoke-OldServerRemoval($Clients, [string]$HostName, [string]$Suffix, [bool]$DryRun, [string]$Stamp) {
+	$found = [ordered]@{}
+	foreach ($c in $Clients) {
+		if ($c -eq 'claude-code') {
+			if (-not (Find-ClaudeCommand)) { continue }
+			$names = @(Get-ClaudeOwnServers $HostName $Suffix $true)
+		}
+		else {
+			$names = @(Invoke-McpRemove (Get-ClientFile $c) (Get-ClientKey $c) $HostName $Suffix $false $Stamp $true | ForEach-Object { ($_ -split "`t")[1] })
+		}
+		if ($names.Count) { $found[$c] = $names }
+	}
+	if (-not $found.Count) { return }
+	$total = 0
+	foreach ($names in $found.Values) { $total += $names.Count }
+	Write-Host ''
+	Write-Host "Found $total server(s) from an earlier version of this setup, which added one server per toolkit:"
+	foreach ($c in $found.Keys) { Write-Host "  $(Get-ClientLabel $c): $($found[$c] -join ' ')" }
+	Write-Host 'The new servers include the same toolkits, so keeping both would load those tools twice.'
+	if ($DryRun) { Write-Host 'A real run would offer to remove them first.'; return }
+	if ([Console]::IsInputRedirected) { Write-Host 'Keeping them, since there is no terminal to ask on. To remove them, run again with -Remove first.'; return }
+	$answer = Read-Host 'Remove them first? [Y/n]'
+	if ($answer -match '^[nN]') { return }
+	foreach ($c in $found.Keys) {
+		if ($c -eq 'claude-code') { Remove-ClaudeCode $HostName $Suffix $false $true; continue }
+		$file = Get-ClientFile $c
+		Write-ClientReport $c $file (Invoke-McpRemove $file (Get-ClientKey $c) $HostName $Suffix $true $Stamp $true) $true
 	}
 }
 
@@ -794,8 +851,7 @@ function Get-LocalToolkitData {
 		$tmp = [IO.Path]::GetTempFileName()
 		try { [IO.File]::WriteAllText($tmp, $r.Body); return (Get-ToolkitData $tmp) } finally { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
 	}
-	Write-Host 'Note: could not download toolkit names; using names derived from toolkit IDs.'
-	Get-ToolkitData $null
+	throw "Could not download the toolkit groups from $DomoMcpRepoRaw/toolkits.json. Run again, or use -Basic."
 }
 
 function Invoke-DomoMcpSetup {
@@ -829,7 +885,7 @@ function Invoke-DomoMcpSetup {
 	}
 
 	if ($Basic) {
-		$selected = @([pscustomobject]@{ Rank = 0; Name = "domo-basic-$suffix"; Url = "$base/mcp"; Label = 'Domo'; Status = '-'; Tools = '-'; Type = 'DOMO_PROVIDED' })
+		$selected = @([pscustomobject]@{ Name = "domo-basic-$suffix"; Url = "$base/mcp"; Label = 'Basic'; Tools = '-'; Selected = $true; Toolkits = 'Domo' })
 	}
 	else {
 		$meta = Invoke-Http GET "$base/.well-known/oauth-authorization-server"
@@ -843,9 +899,10 @@ function Invoke-DomoMcpSetup {
 			$rows = @(Find-DomoToolkits $base $hostName $suffix $token $toolkitData $IncludeCustom)
 		}
 		finally { Remove-SignInClient }
-		$picked = @(Select-Toolkits $rows $hostName $All)
+		$picked = @(Select-Servers $rows $hostName $All)
 		$selected = @(for ($i = 0; $i -lt $rows.Count; $i++) { if ($picked[$i]) { $rows[$i] } })
-		if (-not $selected.Count) { Write-Host 'No toolkits selected; nothing to do.'; return }
+		if (-not $selected.Count) { Write-Host 'No servers selected; nothing to do.'; return }
+		Invoke-OldServerRemoval $clients $hostName $suffix $DryRun $stamp
 	}
 
 	foreach ($c in $clients) {

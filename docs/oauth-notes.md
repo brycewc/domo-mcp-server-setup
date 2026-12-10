@@ -36,7 +36,10 @@ public client.
 - `POST /api/ai/v1/toolkits/search` with `{"offset":0,"limit":50}`; page until `pageContext.totalCount`.
 - Custom toolkits can fill the first pages, so Domo-provided ones (`type: DOMO_PROVIDED`) may only appear later.
 - Some live Domo-provided toolkits are not listed (`data_dictionary_toolkit`, `forms_toolkit`,
-  `publications_toolkit` on most instances). `toolkits.json` `unlisted` names them so they get probed too.
+  `publications_toolkit` on most instances), so the scripts probe every toolkit in `toolkits.json` whether or not
+  the catalog lists it. The catalog only supplies display names and custom toolkits.
+- `/mcp/toolkits?toolkitIds=a,b,c` serves several toolkits from one MCP server, which is how the grouped servers
+  are built. The scripts still probe each toolkit on its own at `/mcp/toolkits/<id>` to decide which IDs to include.
 
 ## Proving a toolkit is live
 
