@@ -73,7 +73,6 @@ for c in 0 1; do
 	js toolcounts "$FIX/naming/probe" >"$TMP/counts"
 	check "include custom = $c" "$(js servers "$TMP/cand" "$TMP/counts" "$ROOT/toolkits.json" acme.domo.com acme)" "$(cat "$FIX/naming/expected-custom-$c.tsv")"
 done
-
 echo "sign-in callback"
 printf 'GET /callback?code=a%%2Fb&state=s1 HTTP/1.1\r\n' >"$TMP/cb"
 check "code and state" "$(js callback "$TMP/cb")" "$(printf 'ok\ta/b\ts1')"

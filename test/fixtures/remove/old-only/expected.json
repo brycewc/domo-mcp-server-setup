@@ -14,7 +14,7 @@
     },
     "domo-web-scraper-acme": {
       "type": "http",
-      "url": "https://acme.domo.com/mcp/toolkits/5b9c592e-4da2-462c-9c0d-70f424978132"
+      "url": "https://acme.domo.com/mcp/toolkits/5B9C592E-4DA2-462C-9C0D-70F424978132"
     },
     "domo-alerts-other": {
       "type": "http",
