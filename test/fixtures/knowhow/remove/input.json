@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "domo-basic-acme": { "type": "http", "url": "https://acme.domo.com/mcp" },
+    "domo-admin-acme": { "type": "http", "url": "https://acme.domo.com/mcp/toolkits?toolkitIds=user_admin_toolkit" },
+    "domo-data-acme": { "type": "http", "url": "https://acme.domo.com/mcp/toolkits?toolkitIds=appdb_toolkit,dataset_toolkit" },
+    "domo-dataset-acme": { "type": "http", "url": "https://acme.domo.com/mcp/toolkits?toolkitIds=DATASET_TOOLKIT" },
+    "domo-datasets-acme": { "type": "http", "url": "https://acme.domo.com/mcp/toolkits/dataset_toolkit/" },
+    "domo-mixed-acme": { "type": "http", "url": "https://acme.domo.com/mcp/toolkits?toolkitIds=dataset_toolkit,user_admin_toolkit" },
+    "domo-build-know-how-all-tools-acme": { "type": "http", "url": "https://acme.domo.com/mcp/toolkits/0b5e4c1e-7f2a-4d3b-9c8e-1a2b3c4d5e6f" },
+    "my-data": { "type": "http", "url": "https://acme.domo.com/mcp/toolkits?toolkitIds=dataset_toolkit" },
+    "domo-content-other": { "type": "http", "url": "https://other.domo.com/mcp/toolkits?toolkitIds=alerts_toolkit" }
+  }
+}

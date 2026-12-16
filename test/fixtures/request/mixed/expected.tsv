@@ -1,0 +1,7 @@
+domo-data-acme	https://acme.domo.com/mcp/toolkits?toolkitIds=dataset_toolkit	Data	4	1	DataSets	group
+note	Skipped dataset_toolkit: the Data group in this list already has it.
+domo-full-card-acme	https://acme.domo.com/mcp/toolkits?toolkitIds=full_card_toolkit	Cards	1	1	Cards	single
+domo-web-scraper-acme	https://acme.domo.com/mcp/toolkits/5b9c592e-4da2-462c-9c0d-70f424978132	Web Scraper	1	1	Custom toolkit	custom
+note	appdb_toolkit returned no tools for your user, so it was left out.
+note	nope_toolkit is not a toolkit in the AI Library on acme.domo.com, so it was left out.
+domo-basic-acme	https://acme.domo.com/mcp	Basic	3	1	Domo	basic

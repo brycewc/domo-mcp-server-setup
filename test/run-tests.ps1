@@ -35,7 +35,7 @@ function Read-ServerTsv([string]$Path) {
 	foreach ($line in (Read-Text $Path) -split "`n") {
 		if (-not $line) { continue }
 		$f = $line -split "`t"
-		[pscustomobject]@{ Name = $f[0]; Url = $f[1]; Label = $f[2]; Tools = $f[3]; Selected = $f[4] -eq '1'; Toolkits = $f[5] }
+		[pscustomobject]@{ Name = $f[0]; Url = $f[1]; Label = $f[2]; Tools = $f[3]; Selected = $f[4] -eq '1'; Toolkits = $f[5]; Kind = $f[6] }
 	}
 }
 
@@ -53,9 +53,11 @@ try {
 	Check "rejects 'bad host!'" $rejected $true
 
 	Write-Host 'merge'
-	$servers = @(Read-ServerTsv (Join-Path $fix 'merge/servers.tsv'))
+	$defaultServers = @(Read-ServerTsv (Join-Path $fix 'merge/servers.tsv'))
 	foreach ($dir in Get-ChildItem -Directory (Join-Path $fix 'merge') | Sort-Object Name) {
 		$name = $dir.Name
+		$own = Join-Path $dir.FullName 'servers.tsv'
+		$servers = if (Test-Path -LiteralPath $own) { @(Read-ServerTsv $own) } else { $defaultServers }
 		$key, $style = (Read-Text (Join-Path $dir.FullName 'case')) -split ' '
 		$caseDir = Join-Path $tmp "merge-$name"
 		[void](New-Item -ItemType Directory -Path $caseDir)
@@ -93,7 +95,7 @@ try {
 		Check "${name}: results" (Get-Kinds $out) (Read-Text (Join-Path $dir.FullName 'expected.txt'))
 		Check "${name}: file" (Read-Text $file) (Read-Text (Join-Path $dir.FullName 'expected.json'))
 		Check "${name}: missing file is fine" @(Invoke-McpRemove (Join-Path $tmp 'none.json') $key $hostName $suffix $true 't1' $old).Count 0
-		[void](Invoke-McpMerge $file $key 'type-url' $true 't1' $servers)
+		[void](Invoke-McpMerge $file $key 'type-url' $true 't1' $defaultServers)
 		Check "${name}: a second save in the same run keeps the original backup" (Read-Text "$file.bak-t1") (Read-Text $input_)
 	}
 
@@ -107,6 +109,38 @@ try {
 		$rows = @(Get-ServerRows $cand $counts $data 'acme.domo.com' 'acme' | ForEach-Object { Format-ServerRow $_ })
 		Check "include custom = $c" $rows (Read-Text (Join-Path $fix "naming/expected-custom-$c.tsv"))
 	}
+	$khPages = @(Get-ChildItem (Join-Path $fix 'knowhow/catalog') -Filter 'catalog-*.json' | Sort-Object Name | ForEach-Object { ConvertFrom-Json ([IO.File]::ReadAllText($_.FullName)) })
+	$khCounts = @{}
+	foreach ($f in Get-ChildItem (Join-Path $fix 'knowhow/probe') -Filter '*.body') { $khCounts[$f.BaseName] = Get-ToolCount ([IO.File]::ReadAllText($f.FullName)) }
+	$cand = Get-CandidateToolkits $khPages $data $true
+	$rows = @(Get-ServerRows $cand $khCounts $data 'acme.domo.com' 'acme' | ForEach-Object { Format-ServerRow $_ })
+	Check 'include custom names know-how' $rows (Read-Text (Join-Path $fix 'knowhow/expected-custom-1.tsv'))
+
+	Write-Host '-Toolkits'
+	foreach ($dir in Get-ChildItem -Directory (Join-Path $fix 'request') | Sort-Object Name) {
+		$name = $dir.Name
+		$fixture, $request = (Read-Text (Join-Path $dir.FullName 'case')) -split ' ', 2
+		$pages = @(Get-ChildItem (Join-Path $fix "$fixture/catalog") -Filter 'catalog-*.json' | Sort-Object Name | ForEach-Object { ConvertFrom-Json ([IO.File]::ReadAllText($_.FullName)) })
+		$counts = @{}
+		foreach ($f in Get-ChildItem (Join-Path $fix "$fixture/probe") -Filter '*.body') { $counts[$f.BaseName] = Get-ToolCount ([IO.File]::ReadAllText($f.FullName)) }
+		$cand = Get-CandidateToolkits $pages $data $false @($request)
+		Check "${name}: probes only what was asked for" @($cand | ForEach-Object { $_.Id }) (Read-Text (Join-Path $dir.FullName 'candidates.txt'))
+		$rows = @(Get-ServerRows $cand $counts $data 'acme.domo.com' 'acme' @($request) | ForEach-Object { Format-ServerRow $_ })
+		Check "${name}: servers and notes" $rows (Read-Text (Join-Path $dir.FullName 'expected.tsv'))
+	}
+
+	Write-Host 'know-how removal'
+	$dir = Join-Path $fix 'knowhow/remove'
+	$key, $hostName, $suffix = (Read-Text (Join-Path $dir 'case')) -split ' '
+	$caseDir = Join-Path $tmp 'knowhow'
+	[void](New-Item -ItemType Directory -Path $caseDir)
+	$file = Join-Path $caseDir 'config.json'
+	Copy-Item -LiteralPath (Join-Path $dir 'input.json') -Destination $file
+	$want = Read-Text (Join-Path $dir 'expected.txt')
+	Check 'dry run finds them' (Get-Kinds @(Invoke-McpKnowHow $file $key $hostName $suffix $data $false 't1')) (@($want -split "`n" | Where-Object { $_ -ne 'backup' }))
+	Check 'dry run leaves the file alone' (Read-Text $file) (Read-Text (Join-Path $dir 'input.json'))
+	Check 'results' (Get-Kinds @(Invoke-McpKnowHow $file $key $hostName $suffix $data $true 't1')) $want
+	Check 'file' (Read-Text $file) (Read-Text (Join-Path $dir 'expected.json'))
 
 	Write-Host 'http requests'
 	Add-Type -AssemblyName System.Net.Http

@@ -4,8 +4,8 @@ Adds a Domo instance's MCP servers (basic, admin, automation, content, data) to 
 
 .DESCRIPTION
 Signs in to the Domo instance once, finds its live MCP toolkits, offers the grouped servers that have any of them
-in a checklist, and adds the chosen ones to the chosen clients. Existing entries are never changed; each edited
-file is backed up first.
+in a checklist, and adds the chosen ones to the chosen clients. Existing entries are never changed, except that a
+new group server replaces this tool's single-toolkit servers for its toolkits. Each edited file is backed up first.
 Runs on Windows PowerShell 5.1 and PowerShell 7.
 
 .PARAMETER Instance
@@ -18,6 +18,10 @@ Add only the basic Domo MCP server, skipping sign-in and toolkit discovery.
 copilot (VS Code, GitHub Copilot CLI, and GitHub Copilot desktop app), vscode, copilot-cli, claude-code, antigravity. Several allowed.
 Asked for if omitted; pressing Enter picks copilot.
 
+.PARAMETER Toolkits
+Set up only these, without showing the checklist. Each value is a group (basic, admin, automation, content, data)
+or a toolkit ID, built-in or custom (UUID); a toolkit ID gets a server of its own. Several allowed, comma-separated.
+
 .EXAMPLE
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/setup.ps1))) -Instance acme -Client claude-code
 #>
@@ -25,6 +29,7 @@ Asked for if omitted; pressing Enter picks copilot.
 param(
 	[Parameter(Position = 0)][string]$Instance,
 	[string[]]$Client,
+	[string[]]$Toolkits,
 	[switch]$All,
 	[switch]$Basic,
 	[switch]$IncludeCustom,
@@ -229,26 +234,98 @@ function New-McpEntry([string]$Style, [string]$Url) {
 	$e
 }
 
-# Adds servers whose name and URL are both new. Returns result lines: kind<TAB>name[<TAB>detail].
-function Invoke-McpMerge([string]$File, [string]$Key, [string]$Style, [bool]$Write, [string]$Stamp, $Servers) {
-	$c = Read-McpConfig $File $Key
-	$out = @()
-	$added = 0
+function Test-OwnName([string]$Name, [string]$Suffix) { $Name -cmatch ('^domo-.+-' + [regex]::Escape($Suffix) + '$') }
+
+# Lower-cased toolkit IDs a server URL on the host serves, or $null when it points elsewhere.
+function Get-UrlToolkits([string]$Url, [string]$HostName) {
+	$prefix = "https://$HostName/mcp".ToLowerInvariant()
+	$u = $Url.Trim().ToLowerInvariant().TrimEnd('/')
+	if ($u -eq $prefix) { return @{ Form = 'basic'; Ids = @() } }
+	if (-not $u.StartsWith("$prefix/")) { return $null }
+	$rest = $u.Substring($prefix.Length)
+	$m = [regex]::Match($rest, '^/toolkits/([^/?#]+)$')
+	if ($m.Success) { return @{ Form = 'path'; Ids = @($m.Groups[1].Value) } }
+	$m = [regex]::Match($rest, '^/toolkits\?toolkitids=([^&#]*)$')
+	if ($m.Success) { return @{ Form = 'query'; Ids = @($m.Groups[1].Value -split ',' | Where-Object { $_ }) } }
+	$null
+}
+
+# Adds servers whose name and URL are both new to $Existing. A single toolkit (Kind single) another server already
+# has is skipped. An added group replaces the single-toolkit servers this tool added for its toolkits, and reports
+# other servers that repeat some of its toolkits. Returns result lines: kind<TAB>name[<TAB>detail].
+function Add-McpServers($Existing, $Servers, [string]$Style) {
+	$fresh = @{}
 	foreach ($s in $Servers) {
-		if ($c.Servers.Contains($s.Name)) {
-			$cur = Get-EntryUrl $c.Servers[$s.Name]
-			if (Test-SameUrl $cur $s.Url) { $out += "present`t$($s.Name)" }
-			else { $out += "conflict`t$($s.Name)`t$(if ($cur) { $cur } else { '(no url)' })" }
+		if ($Existing.Contains($s.Name)) {
+			$cur = Get-EntryUrl $Existing[$s.Name]
+			if (Test-SameUrl $cur $s.Url) { "present`t$($s.Name)" }
+			else { "conflict`t$($s.Name)`t$(if ($cur) { $cur } else { '(no url)' })" }
 			continue
 		}
 		$dup = $null
-		foreach ($n in @($c.Servers.Keys)) { if (Test-SameUrl (Get-EntryUrl $c.Servers[$n]) $s.Url) { $dup = $n; break } }
-		if ($dup) { $out += "duplicate`t$($s.Name)`t$dup"; continue }
-		$c.Servers[$s.Name] = New-McpEntry $Style $s.Url
-		$added++
-		$out += "added`t$($s.Name)`t$($s.Url)"
+		foreach ($n in @($Existing.Keys)) { if (Test-SameUrl (Get-EntryUrl $Existing[$n]) $s.Url) { $dup = $n; break } }
+		if ($dup) { "duplicate`t$($s.Name)`t$dup"; continue }
+		$hostName = [regex]::Match($s.Url, '^https://([^/]+)/', 'IgnoreCase').Groups[1].Value
+		$own = Get-UrlToolkits $s.Url $hostName
+		$others = @(foreach ($n in @($Existing.Keys)) {
+				if ($fresh.ContainsKey($n)) { continue }
+				$t = Get-UrlToolkits (Get-EntryUrl $Existing[$n]) $hostName
+				if ($t) { [pscustomobject]@{ Name = [string]$n; Toolkits = $t } }
+			})
+		if ($s.Kind -eq 'single' -and $own) {
+			$by = @($others | Where-Object { $_.Toolkits.Ids -contains $own.Ids[0] })
+			if ($by.Count) { "covered`t$($s.Name)`t$($by[0].Name)`t$($own.Ids[0])"; continue }
+		}
+		$Existing[$s.Name] = New-McpEntry $Style $s.Url
+		$fresh[$s.Name] = $true
+		"added`t$($s.Name)`t$($s.Url)"
+		if ($s.Kind -ne 'group' -or -not $own) { continue }
+		foreach ($o in $others) {
+			if ($o.Toolkits.Form -ne 'query') { continue }
+			$shared = @($o.Toolkits.Ids | Where-Object { $own.Ids -contains $_ }).Count
+			if (-not $shared) { continue }
+			if ($shared -lt @($o.Toolkits.Ids).Count) { "partial`t$($o.Name)`t$($s.Name)" }
+			elseif (Test-OwnName $o.Name (Get-HostSuffix $hostName)) {
+				"replaced`t$($o.Name)`t$($s.Name)`t$(Get-EntryUrl $Existing[$o.Name])"
+				$Existing.Remove($o.Name)
+			}
+			else { "overlap`t$($o.Name)`t$($s.Name)" }
+		}
 	}
-	if ($added -and $Write) { $out += Save-McpConfig $File $Key $c $Stamp }
+}
+
+function Invoke-McpMerge([string]$File, [string]$Key, [string]$Style, [bool]$Write, [string]$Stamp, $Servers) {
+	$c = Read-McpConfig $File $Key
+	$out = @(Add-McpServers $c.Servers $Servers $Style)
+	if (@($out | Where-Object { $_ -like "added`t*" }).Count -and $Write) { $out += Save-McpConfig $File $Key $c $Stamp }
+	$out
+}
+
+function Get-KnowHowIds($ToolkitData) {
+	$ids = @{}
+	foreach ($id in $ToolkitData.default) { $ids[([string]$id).ToLowerInvariant()] = $true }
+	foreach ($g in $ToolkitData.groups) {
+		if ($script:KnowHow.Groups -ccontains $g.Name) { foreach ($id in $g.Toolkits) { $ids[([string]$id).ToLowerInvariant()] = $true } }
+	}
+	$ids
+}
+
+# Servers this tool added for the host whose toolkits are all in Domo Build Know-How (All Tools).
+function Get-KnowHowDuplicates($Servers, [string]$HostName, [string]$Suffix, $ToolkitData) {
+	$ids = Get-KnowHowIds $ToolkitData
+	foreach ($n in @($Servers.Keys)) {
+		$t = Get-UrlToolkits (Get-EntryUrl $Servers[$n]) $HostName
+		if (-not $t -or -not (Test-OwnName $n $Suffix)) { continue }
+		if ($t.Form -eq 'basic' -or ($t.Ids.Count -and -not @($t.Ids | Where-Object { -not $ids.ContainsKey($_) }).Count)) { [string]$n }
+	}
+}
+
+function Invoke-McpKnowHow([string]$File, [string]$Key, [string]$HostName, [string]$Suffix, $ToolkitData, [bool]$Write, [string]$Stamp) {
+	if (-not (Test-Path -LiteralPath $File)) { return @() }
+	$c = Read-McpConfig $File $Key
+	$names = @(Get-KnowHowDuplicates $c.Servers $HostName $Suffix $ToolkitData)
+	$out = @(foreach ($n in $names) { $c.Servers.Remove($n); "removed`t$n" })
+	if ($out.Count -and $Write) { $out += Save-McpConfig $File $Key $c $Stamp }
 	$out
 }
 
@@ -316,14 +393,37 @@ function Get-ToolkitData([string]$Path) {
 	}
 }
 
+# Deliberately undocumented: an all-in-one custom toolkit that holds the basic, automation, content, and data tools.
+$script:KnowHow = @{
+	Name    = 'Domo Build Know-How (All Tools)'
+	Aliases = @('domo-build-know-how-all-tools', 'build-know-how-all-tools', 'build-know-how')
+	Short   = 'build-know-how-all-tools'
+	Groups  = @('automation', 'content', 'data')
+}
+
+function Test-KnowHowName([string]$Type, [string]$Name) {
+	$Type -ceq 'CUSTOM' -and ($Name -replace '\s+', ' ').Trim().ToLowerInvariant() -ceq $script:KnowHow.Name.ToLowerInvariant()
+}
+
+# The -Toolkits values, split on commas and spaces, without repeats.
+function Get-RequestTokens([string[]]$Request) {
+	$seen = @{}
+	foreach ($t in @($Request | ForEach-Object { [string]$_ -split '[\s,]+' })) {
+		if ($t -and -not $seen.ContainsKey($t.ToLowerInvariant())) { $seen[$t.ToLowerInvariant()] = $true; $t }
+	}
+}
+
 # Toolkits worth probing: the basic and grouped IDs (listed in the catalog or not), plus custom toolkits if asked.
-function Get-CandidateToolkits($Pages, $ToolkitData, [bool]$IncludeCustom) {
+# With $Request (the -Toolkits list), only what the list names.
+function Get-CandidateToolkits($Pages, $ToolkitData, [bool]$IncludeCustom, [string[]]$Request) {
 	$catalog = @{}
+	$listed = @()
 	$customs = @()
 	foreach ($page in $Pages) {
 		foreach ($t in @($page.toolkits)) {
 			if ($null -eq $t) { continue }
 			$catalog[([string]$t.toolkitId).ToLowerInvariant()] = $t
+			$listed += $t
 			if ($IncludeCustom -and $t.type -eq 'CUSTOM') { $customs += $t }
 		}
 	}
@@ -341,6 +441,24 @@ function Get-CandidateToolkits($Pages, $ToolkitData, [bool]$IncludeCustom) {
 		param($Id, $Fallback)
 		$t = $catalog[([string]$Id).ToLowerInvariant()]
 		if ($t) { & $add $Id $(if ($t.name) { $t.name } else { $Fallback }) 'DOMO_PROVIDED' $t.status } else { & $add $Id $Fallback 'DOMO_PROVIDED' '' }
+	}
+	$addListed = { param($T) & $add $T.toolkitId $T.name $(if ($T.type -eq 'CUSTOM') { 'CUSTOM' } else { 'DOMO_PROVIDED' }) $T.status }
+	if ($Request) {
+		$basic = @($ToolkitData.default)
+		$known = $basic + @(foreach ($g in $ToolkitData.groups) { $g.Toolkits })
+		foreach ($tok in @(Get-RequestTokens $Request)) {
+			$k = $tok.ToLowerInvariant()
+			$g = @($ToolkitData.groups | Where-Object { $_.Name.ToLowerInvariant() -ceq $k })
+			if ($g.Count) { foreach ($id in $g[0].Toolkits) { & $addProvided $id $id } }
+			elseif ($k -ceq 'basic' -or @($basic | Where-Object { ([string]$_).ToLowerInvariant() -ceq $k }).Count) { foreach ($id in $basic) { & $addProvided $id 'Domo' } }
+			elseif ($script:KnowHow.Aliases -ccontains $k) { foreach ($t in $listed) { if (Test-KnowHowName $t.type $t.name) { & $addListed $t } } }
+			elseif ($catalog.ContainsKey($k)) { & $addListed $catalog[$k] }
+			else {
+				$id = @($known | Where-Object { ([string]$_).ToLowerInvariant() -ceq $k })
+				if ($id.Count) { & $addProvided $id[0] $id[0] }
+			}
+		}
+		return , $out
 	}
 	foreach ($id in $ToolkitData.default) { & $addProvided $id 'Domo' }
 	foreach ($g in $ToolkitData.groups) { foreach ($id in $g.Toolkits) { & $addProvided $id $id } }
@@ -363,12 +481,14 @@ function Get-ToolkitLabel($Toolkit) {
 	if ($Toolkit.Status -in '-', '', 'GA') { $Toolkit.Name } else { "$($Toolkit.Name) ($($Toolkit.Status.ToLowerInvariant()))" }
 }
 
-# Servers to offer: Name, Url, Label, Tools, Selected, Toolkits. A group keeps only its live toolkits and is
-# left out when none are live.
-function Get-ServerRows($Candidates, $Counts, $ToolkitData, [string]$HostName, [string]$Suffix) {
+# Servers to offer: Name, Url, Label, Tools, Selected, Toolkits, Kind. A group keeps only its live toolkits and is
+# left out when none are live. With $Request (the -Toolkits list), objects with a Note explain what was left out.
+function Get-ServerRows($Candidates, $Counts, $ToolkitData, [string]$HostName, [string]$Suffix, [string[]]$Request) {
+	$all = @{}
 	$live = @{}
 	$customs = @()
 	foreach ($c in $Candidates) {
+		$all[$c.Id.ToLowerInvariant()] = $c
 		if (-not ($Counts[$c.Id] -gt 0)) { continue }
 		$live[$c.Id.ToLowerInvariant()] = $c
 		if ($c.Type -eq 'CUSTOM') { $customs += $c }
@@ -376,7 +496,7 @@ function Get-ServerRows($Candidates, $Counts, $ToolkitData, [string]$HostName, [
 	$provided = { param($Ids) @(foreach ($id in $Ids) { $c = $live[([string]$id).ToLowerInvariant()]; if ($c -and $c.Type -ne 'CUSTOM') { $c } }) }
 	$used = @{}
 	$new = {
-		param($Short, $Url, $Label, $Toolkits, $Selected, $Detail)
+		param($Short, $Url, $Label, $Toolkits, $Selected, $Detail, $Kind)
 		$name = "domo-$Short-$Suffix"
 		$n = 2
 		while ($used.ContainsKey($name)) { $name = "domo-$Short-$n-$Suffix"; $n++ }
@@ -384,24 +504,97 @@ function Get-ServerRows($Candidates, $Counts, $ToolkitData, [string]$HostName, [
 		$tools = 0
 		foreach ($t in $Toolkits) { $tools += $Counts[$t.Id] }
 		if (-not $Detail) { $Detail = (@($Toolkits | ForEach-Object { Get-ToolkitLabel $_ }) -join ', ') }
-		[pscustomobject]@{ Name = $name; Url = $Url; Label = $Label; Tools = $tools; Selected = $Selected; Toolkits = $Detail }
+		[pscustomobject]@{ Name = $name; Url = $Url; Label = $Label; Tools = $tools; Selected = $Selected; Toolkits = $Detail; Kind = $Kind }
 	}
-	$basic = @(& $provided $ToolkitData.default)
-	if ($basic.Count) { & $new 'basic' "https://$HostName/mcp" 'Basic' @($basic[0]) $true }
-	foreach ($g in $ToolkitData.groups) {
-		$toolkits = @(& $provided $g.Toolkits)
-		if (-not $toolkits.Count) { continue }
-		& $new $g.Name "https://$HostName/mcp/toolkits?toolkitIds=$(@($toolkits | ForEach-Object { $_.Id }) -join ',')" $g.Label $toolkits $g.Selected
+	$basicUrl = "https://$HostName/mcp"
+	$groupUrl = { param($Toolkits) "https://$HostName/mcp/toolkits?toolkitIds=$(@($Toolkits | ForEach-Object { $_.Id }) -join ',')" }
+	$customUrl = { param($C) "https://$HostName/mcp/toolkits/$($C.Id)" }
+	$customShort = { param($C) $s = ($C.Name.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-'); if ($s) { $s } else { 'custom' } }
+	$customDetail = { param($C) 'Custom toolkit' + (Get-ToolkitLabel $C).Substring($C.Name.Length) }
+	if (-not $Request) {
+		$basic = @(& $provided $ToolkitData.default)
+		if ($basic.Count) { & $new 'basic' $basicUrl 'Basic' @($basic[0]) $true $null 'basic' }
+		foreach ($g in $ToolkitData.groups) {
+			$toolkits = @(& $provided $g.Toolkits)
+			if ($toolkits.Count) { & $new $g.Name (& $groupUrl $toolkits) $g.Label $toolkits $g.Selected $null 'group' }
+		}
+		foreach ($c in @($customs | Sort-Object Name)) {
+			if (Test-KnowHowName $c.Type $c.Name) { & $new $script:KnowHow.Short (& $customUrl $c) $c.Name @($c) $false (& $customDetail $c) 'knowhow' }
+			else { & $new (& $customShort $c) (& $customUrl $c) $c.Name @($c) $false (& $customDetail $c) 'custom' }
+		}
+		return
 	}
-	foreach ($c in @($customs | Sort-Object Name)) {
-		$short = ($c.Name.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
-		if (-not $short) { $short = 'custom' }
-		& $new $short "https://$HostName/mcp/toolkits/$($c.Id)" $c.Name @($c) $false ('Custom toolkit' + (Get-ToolkitLabel $c).Substring($c.Name.Length))
+
+	$kh = $script:KnowHow
+	$note = { param($Message) [pscustomobject]@{ Note = $Message } }
+	$groupOf = { param($K) @($ToolkitData.groups | Where-Object { $_.Name.ToLowerInvariant() -ceq $K })[0] }
+	$isBasic = { param($K) $K -ceq 'basic' -or @($ToolkitData.default | Where-Object { ([string]$_).ToLowerInvariant() -ceq $K }).Count -gt 0 }
+	$isKnowHow = { param($C) [bool]$C -and (Test-KnowHowName $C.Type $C.Name) }
+	$tokens = @(Get-RequestTokens $Request)
+	$chosen = $null
+	if (@($tokens | Where-Object { $kh.Aliases -ccontains $_.ToLowerInvariant() -or (& $isKnowHow $all[$_.ToLowerInvariant()]) }).Count) {
+		$found = @($Candidates | Where-Object { Test-KnowHowName $_.Type $_.Name })
+		if (-not $found.Count) { & $note "The all-in-one custom toolkit $($kh.Name) has not been created in this instance" }
+		else {
+			if ($found.Count -gt 1) { & $note "Found $($found.Count) custom toolkits named $($kh.Name) ($(@($found | ForEach-Object { $_.Id }) -join ', ')); using $($found[0].Id)." }
+			if ($Counts[$found[0].Id] -gt 0) { $chosen = $found[0] }
+			else { & $note "$($kh.Name) ($($found[0].Id)) returned no tools for your user, so it was left out." }
+		}
+	}
+	$khIds = if ($chosen) { Get-KnowHowIds $ToolkitData } else { @{} }
+	$khGroup = { param($G) [bool]$chosen -and $kh.Groups -ccontains $G.Name }
+	$inGroup = @{}
+	foreach ($t in $tokens) {
+		$g = & $groupOf $t.ToLowerInvariant()
+		if ($g -and -not (& $khGroup $g)) { foreach ($c in @(& $provided $g.Toolkits)) { $inGroup[$c.Id.ToLowerInvariant()] = $g.Label } }
+	}
+	$seen = @{}
+	$skipped = { param($What) & $note "Skipped ${What}: $($kh.Name) in this list already has its tools." }
+	foreach ($t in $tokens) {
+		$k = $t.ToLowerInvariant()
+		$g = & $groupOf $k
+		$c = $all[$k]
+		if ($g) {
+			if ($seen.ContainsKey("group:$($g.Name)")) { continue }
+			$seen["group:$($g.Name)"] = $true
+			$toolkits = @(& $provided $g.Toolkits)
+			if (& $khGroup $g) { & $skipped "the $($g.Label) group" }
+			elseif (-not $toolkits.Count) { & $note "None of the $($g.Label) group's toolkits returned tools for your user, so it was left out." }
+			else { & $new $g.Name (& $groupUrl $toolkits) $g.Label $toolkits $true $null 'group' }
+		}
+		elseif (& $isBasic $k) {
+			if ($seen.ContainsKey('basic')) { continue }
+			$seen['basic'] = $true
+			$basic = @(& $provided $ToolkitData.default)
+			if ($chosen) { & $skipped 'the Basic server' }
+			elseif (-not $basic.Count) { & $note 'The Basic server returned no tools for your user, so it was left out.' }
+			else { & $new 'basic' $basicUrl 'Basic' @($basic[0]) $true $null 'basic' }
+		}
+		elseif ($kh.Aliases -ccontains $k -or (& $isKnowHow $c)) {
+			if ($chosen -and -not $seen.ContainsKey('knowhow')) {
+				$seen['knowhow'] = $true
+				& $new $kh.Short (& $customUrl $chosen) $chosen.Name @($chosen) $true (& $customDetail $chosen) 'knowhow'
+			}
+		}
+		elseif (-not $c) { & $note "$t is not a toolkit in the AI Library on $HostName, so it was left out." }
+		elseif (-not $seen.ContainsKey("id:$k")) {
+			$seen["id:$k"] = $true
+			if (-not ($Counts[$c.Id] -gt 0)) { & $note "$($c.Id) returned no tools for your user, so it was left out." }
+			elseif ($khIds.ContainsKey($k)) { & $skipped $c.Id }
+			elseif ($inGroup.ContainsKey($k)) { & $note "Skipped $($c.Id): the $($inGroup[$k]) group in this list already has it." }
+			elseif ($c.Type -eq 'CUSTOM') { & $new (& $customShort $c) (& $customUrl $c) $c.Name @($c) $true (& $customDetail $c) 'custom' }
+			else {
+				$short = ($k -replace '_toolkit$', '' -replace '[^a-z0-9]+', '-').Trim('-')
+				if (-not $short) { $short = 'toolkit' }
+				& $new $short (& $groupUrl @($c)) $c.Name @($c) $true $null 'single'
+			}
+		}
 	}
 }
 
 function Format-ServerRow($Row) {
-	@($Row.Name, $Row.Url, $Row.Label, $Row.Tools, $(if ($Row.Selected) { 1 } else { 0 }), $Row.Toolkits) -join "`t"
+	if ($Row.PSObject.Properties['Note']) { return "note`t$($Row.Note)" }
+	@($Row.Name, $Row.Url, $Row.Label, $Row.Tools, $(if ($Row.Selected) { 1 } else { 0 }), $Row.Toolkits, $Row.Kind) -join "`t"
 }
 
 # Parses the loopback request line: ok<TAB>code<TAB>state, or error<TAB>message.
@@ -557,7 +750,7 @@ function Remove-SignInClient {
 
 # --- Discovery
 
-function Find-DomoToolkits([string]$Base, [string]$HostName, [string]$Suffix, [string]$Token, $ToolkitData, [bool]$IncludeCustom) {
+function Find-DomoToolkits([string]$Base, [string]$HostName, [string]$Suffix, [string]$Token, $ToolkitData, [bool]$IncludeCustom, [string[]]$Request) {
 	Write-Host "Finding the MCP toolkits on $HostName..."
 	$auth = @{ Authorization = "Bearer $Token" }
 	$pages = @()
@@ -572,7 +765,7 @@ function Find-DomoToolkits([string]$Base, [string]$HostName, [string]$Suffix, [s
 		$total = if ($page.pageContext) { $page.pageContext.totalCount } else { $null }
 		if ($count -lt 50 -or ($null -ne $total -and $offset -ge $total)) { break }
 	}
-	$candidates = Get-CandidateToolkits $pages $ToolkitData $IncludeCustom
+	$candidates = Get-CandidateToolkits $pages $ToolkitData $IncludeCustom $Request
 
 	# Probe every toolkit at once: initialize, then initialized, then tools/list.
 	$http = Get-HttpClient
@@ -598,7 +791,10 @@ function Find-DomoToolkits([string]$Base, [string]$HostName, [string]$Suffix, [s
 	$counts = @{}
 	foreach ($p in $probes) { $counts[$p.Id] = Get-ToolCount (Read-HttpResponse $p.Task).Body }
 
-	$rows = @(Get-ServerRows $candidates $counts $ToolkitData $HostName $Suffix)
+	$out = @(Get-ServerRows $candidates $counts $ToolkitData $HostName $Suffix $Request)
+	foreach ($o in $out) { if ($o.PSObject.Properties['Note']) { Write-Host "Note: $($o.Note)" } }
+	$rows = @($out | Where-Object { -not $_.PSObject.Properties['Note'] })
+	if (-not $rows.Count -and $Request) { throw "None of the toolkits given can be set up on $HostName." }
 	if (-not $rows.Count) { throw "No MCP toolkits on $HostName answered. Your user needs the Use AI Services, Use AI Chat, and Use MCP grants; ask a Domo admin." }
 	$rows
 }
@@ -704,6 +900,13 @@ function Write-ClientReport([string]$Name, [string]$Where, $Lines, [bool]$Removi
 			'present' { Write-Host "  = $($f[1]) (already there)" }
 			'conflict' { Write-Host "  ! $($f[1]): skipped, that name already points at $($f[2])" -ForegroundColor Yellow }
 			'duplicate' { Write-Host "  ! $($f[1]): skipped, `"$($f[2])`" already uses the same URL" -ForegroundColor Yellow }
+			'covered' { Write-Host "  ! $($f[1]): skipped, `"$($f[2])`" already has $($f[3])" -ForegroundColor Yellow }
+			'replaced' {
+				Write-Host "  - $($f[1]): removed, `"$($f[2])`" now has its toolkits" -ForegroundColor Yellow
+				if ($Name -eq 'claude-code') { Write-Host "    To add it back: claude mcp add --transport http --scope user $($f[1]) $($f[3])" }
+			}
+			'overlap' { Write-Host "  ! $($f[1]): kept, but `"$($f[2])`" has all of its toolkits, so those tools load twice" -ForegroundColor Yellow }
+			'partial' { Write-Host "  ! $($f[1]): kept, but it shares toolkits with `"$($f[2])`", so those tools load twice" -ForegroundColor Yellow }
 			'backup' { Write-Host "  Backup: $($f[1])" }
 			'comments' { Write-Host '  Note: comments in this file were not kept; the backup above has them.' }
 		}
@@ -738,28 +941,23 @@ function Get-ClaudeUserServers {
 function Set-ClaudeCode($Servers, [bool]$DryRun) {
 	$claude = Find-ClaudeCommand
 	if (-not $claude) { Write-Host ''; Write-Host 'Claude Code: skipped, the claude command was not found.'; return }
-	$existing = Get-ClaudeUserServers
-	$lines = @()
-	$toAdd = @()
-	foreach ($s in $Servers) {
-		if ($existing.Contains($s.Name)) {
-			$cur = Get-EntryUrl $existing[$s.Name]
-			if (Test-SameUrl $cur $s.Url) { $lines += "present`t$($s.Name)" } else { $lines += "conflict`t$($s.Name)`t$(if ($cur) { $cur } else { '(no url)' })" }
-			continue
-		}
-		$dup = $null
-		foreach ($n in @($existing.Keys)) { if (Test-SameUrl (Get-EntryUrl $existing[$n]) $s.Url) { $dup = $n; break } }
-		if ($dup) { $lines += "duplicate`t$($s.Name)`t$dup"; continue }
-		$lines += "added`t$($s.Name)`t$($s.Url)"
-		$toAdd += $s
-	}
+	$lines = @(Add-McpServers (Get-ClaudeUserServers) $Servers 'type-url')
+	$script:MergeResults['claude-code'] = $lines
 	Write-ClientReport 'claude-code' $(if ($DryRun) { 'would change user-scope servers' } else { 'user-scope servers' }) $lines
 	if ($DryRun) { return }
 	$added = @()
 	$failed = $false
-	foreach ($s in $toAdd) {
-		$err = & $claude mcp add --transport http --scope user $s.Name $s.Url 2>&1
-		if ($LASTEXITCODE -eq 0) { $added += $s.Name } else { Write-Host "  ! $($s.Name): claude mcp add failed: $(@($err)[0])" -ForegroundColor Yellow; $failed = $true }
+	foreach ($line in $lines) {
+		$f = $line -split "`t"
+		if ($f[0] -ne 'added') { continue }
+		$err = & $claude mcp add --transport http --scope user $f[1] $f[2] 2>&1
+		if ($LASTEXITCODE -eq 0) { $added += $f[1] } else { Write-Host "  ! $($f[1]): claude mcp add failed: $(@($err)[0])" -ForegroundColor Yellow; $failed = $true }
+	}
+	foreach ($line in $lines) {
+		$f = $line -split "`t"
+		if ($f[0] -ne 'replaced' -or $added -notcontains $f[2]) { continue }
+		[void](& $claude mcp remove --scope user $f[1] 2>&1)
+		if ($LASTEXITCODE -ne 0) { Write-Host "  ! $($f[1]): claude mcp remove failed" -ForegroundColor Yellow }
 	}
 	if (-not $added.Count) { return }
 	$answer = Read-Host "Sign in to the $($added.Count) new Claude Code server(s) now? Each opens a browser tab. [Y/n]"
@@ -820,6 +1018,41 @@ function Invoke-OldServerRemoval($Clients, [string]$HostName, [string]$Suffix, [
 	}
 }
 
+# After Domo Build Know-How (All Tools) is set up, the basic and grouped servers it covers load the same tools again.
+function Invoke-KnowHowRemoval($Clients, $Selected, [string]$HostName, [string]$Suffix, $ToolkitData, [bool]$DryRun, [string]$Stamp) {
+	$kh = @($Selected | Where-Object { $_.Kind -eq 'knowhow' })
+	if (-not $kh.Count) { return }
+	$found = [ordered]@{}
+	foreach ($c in $Clients) {
+		$there = @($script:MergeResults[$c] | Where-Object { $f = $_ -split "`t"; ($f[0] -in 'added', 'present', 'duplicate') -and $f[1] -eq $kh[0].Name })
+		if (-not $there.Count) { continue }
+		if ($c -eq 'claude-code') { $names = @(Get-KnowHowDuplicates (Get-ClaudeUserServers) $HostName $Suffix $ToolkitData) }
+		else { $names = @(Invoke-McpKnowHow (Get-ClientFile $c) (Get-ClientKey $c) $HostName $Suffix $ToolkitData $false $Stamp | ForEach-Object { ($_ -split "`t")[1] }) }
+		if ($names.Count) { $found[$c] = $names }
+	}
+	if (-not $found.Count) { return }
+	Write-Host ''
+	Write-Host "$($kh[0].Label) has the tools of the basic, automation, content, and data groups, so these servers load the same tools again:"
+	foreach ($c in $found.Keys) { Write-Host "  $(Get-ClientLabel $c): $($found[$c] -join ' ')" }
+	if ($DryRun) { Write-Host 'A real run would offer to remove them.'; return }
+	if ([Console]::IsInputRedirected) { Write-Host 'Keeping them, since there is no terminal to ask on.'; return }
+	$answer = Read-Host 'Remove them? [Y/n]'
+	if ($answer -match '^[nN]') { return }
+	foreach ($c in $found.Keys) {
+		if ($c -eq 'claude-code') {
+			$claude = Find-ClaudeCommand
+			Write-ClientReport 'claude-code' 'user-scope servers' @($found[$c] | ForEach-Object { "removed`t$_" }) $true
+			foreach ($n in $found[$c]) {
+				[void](& $claude mcp remove --scope user $n 2>&1)
+				if ($LASTEXITCODE -ne 0) { Write-Host "  ! ${n}: claude mcp remove failed" -ForegroundColor Yellow }
+			}
+			continue
+		}
+		$file = Get-ClientFile $c
+		Write-ClientReport $c $file (Invoke-McpKnowHow $file (Get-ClientKey $c) $HostName $Suffix $ToolkitData $true $Stamp) $true
+	}
+}
+
 function Write-NextSteps($Clients) {
 	$pending = @($Clients | Where-Object { -not ($_ -eq 'claude-code' -and $script:ClaudeSignedIn) })
 	if (-not $pending.Count) { return }
@@ -855,8 +1088,16 @@ function Get-LocalToolkitData {
 }
 
 function Invoke-DomoMcpSetup {
-	param([string]$Instance, [string[]]$Client, [bool]$All, [bool]$Basic, [bool]$IncludeCustom, [bool]$Remove, [bool]$DryRun)
+	param([string]$Instance, [string[]]$Client, [string[]]$Toolkits, [bool]$All, [bool]$Basic, [bool]$IncludeCustom, [bool]$Remove, [bool]$DryRun)
 	if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) { throw 'This script is for Windows. On macOS, use setup.sh.' }
+	$request = $null
+	if ($null -ne $Toolkits) {
+		$request = @(Get-RequestTokens $Toolkits)
+		if (-not $request.Count) { throw '-Toolkits needs at least one group or toolkit ID.' }
+		if ($Basic -or $All -or $Remove) { throw "-Toolkits can't be combined with -Basic, -All, or -Remove." }
+		if ($IncludeCustom) { Write-Host 'Note: -IncludeCustom is ignored with -Toolkits; list custom toolkits by ID instead.'; $IncludeCustom = $false }
+	}
+	$script:MergeResults = @{}
 	[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 	# Windows PowerShell allows only 2 connections per host by default, which would serialize the toolkit probes.
 	[Net.ServicePointManager]::DefaultConnectionLimit = [Math]::Max([Net.ServicePointManager]::DefaultConnectionLimit, 16)
@@ -896,10 +1137,10 @@ function Invoke-DomoMcpSetup {
 		$toolkitData = Get-LocalToolkitData
 		try {
 			$token = Connect-Domo $base $hostName
-			$rows = @(Find-DomoToolkits $base $hostName $suffix $token $toolkitData $IncludeCustom)
+			$rows = @(Find-DomoToolkits $base $hostName $suffix $token $toolkitData $IncludeCustom $request)
 		}
 		finally { Remove-SignInClient }
-		$picked = @(Select-Servers $rows $hostName $All)
+		$picked = if ($request) { @($rows | ForEach-Object { $true }) } else { @(Select-Servers $rows $hostName $All) }
 		$selected = @(for ($i = 0; $i -lt $rows.Count; $i++) { if ($picked[$i]) { $rows[$i] } })
 		if (-not $selected.Count) { Write-Host 'No servers selected; nothing to do.'; return }
 		Invoke-OldServerRemoval $clients $hostName $suffix $DryRun $stamp
@@ -908,15 +1149,17 @@ function Invoke-DomoMcpSetup {
 	foreach ($c in $clients) {
 		if ($c -eq 'claude-code') { Set-ClaudeCode $selected $DryRun; continue }
 		$file = Get-ClientFile $c
-		Write-ClientReport $c $file (Invoke-McpMerge $file (Get-ClientKey $c) (Get-ClientStyle $c) (-not $DryRun) $stamp $selected)
+		$script:MergeResults[$c] = @(Invoke-McpMerge $file (Get-ClientKey $c) (Get-ClientStyle $c) (-not $DryRun) $stamp $selected)
+		Write-ClientReport $c $file $script:MergeResults[$c]
 	}
+	Invoke-KnowHowRemoval $clients $selected $hostName $suffix $toolkitData $DryRun $stamp
 	if (-not $DryRun) { Write-NextSteps $clients }
 	Write-Host ''
 }
 
 if (-not $env:DOMO_MCP_SETUP_LIB) {
 	try {
-		Invoke-DomoMcpSetup -Instance $Instance -Client $Client -All $All.IsPresent -Basic $Basic.IsPresent -IncludeCustom $IncludeCustom.IsPresent -Remove $Remove.IsPresent -DryRun $DryRun.IsPresent
+		Invoke-DomoMcpSetup -Instance $Instance -Client $Client -Toolkits $Toolkits -All $All.IsPresent -Basic $Basic.IsPresent -IncludeCustom $IncludeCustom.IsPresent -Remove $Remove.IsPresent -DryRun $DryRun.IsPresent
 	}
 	catch {
 		Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red

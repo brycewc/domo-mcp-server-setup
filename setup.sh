@@ -15,7 +15,8 @@ usage() {
 Usage: setup.sh [instance] [options]
 
 Adds a Domo instance's MCP servers (basic, admin, automation, content, data) to your AI client config.
-Existing entries are never changed; each edited file is backed up first.
+Existing entries are never changed, except that a new group server replaces this tool's single-toolkit servers for
+its toolkits. Each edited file is backed up first.
 
   instance               acme, acme.domo.com, or https://acme.domo.com (asked for if omitted)
   -c, --client NAME      Client to configure; repeat or comma-separate. Asked for if omitted (Enter = copilot)
@@ -27,6 +28,9 @@ Existing entries are never changed; each edited file is backed up first.
       --all              Add every server offered, admin included, without showing the checklist
       --basic            Set up only the basic Domo MCP server (skips sign-in and toolkit discovery)
       --include-custom   Also offer each of the instance's custom toolkits as its own server (unchecked by default)
+  -t, --toolkits LIST    Set up only these, without showing the checklist; repeat or comma-separate. Each value is a
+                         group (basic, admin, automation, content, data) or a toolkit ID, built-in or custom (UUID).
+                         A toolkit ID gets a server of its own
       --remove           Remove this instance's servers that this tool added
       --dry-run          Show what would change without writing anything
   -h, --help             Show this help
@@ -105,6 +109,38 @@ function makeEntry(style, url) {
 	if (style === 'copilot') return { type: 'http', url: url, tools: ['*'] };
 	return { type: 'http', url: url };
 }
+function hostSuffix(host) { return host.replace(/\.domo\.com$/, '').replace(/\./g, '-'); }
+function ownName(name, suffix) { return name.startsWith('domo-') && name.endsWith('-' + suffix) && name.length > suffix.length + 6; }
+// Lower-cased toolkit IDs a server URL on HOST serves, or null when it points elsewhere.
+function urlToolkits(url, host) {
+	const prefix = ('https://' + host + '/mcp').toLowerCase();
+	const u = String(url || '').trim().toLowerCase().replace(/\/+$/, '');
+	if (u === prefix) return { form: 'basic', ids: [] };
+	if (!u.startsWith(prefix + '/')) return null;
+	const rest = u.slice(prefix.length);
+	let m = /^\/toolkits\/([^/?#]+)$/.exec(rest);
+	if (m) return { form: 'path', ids: [m[1]] };
+	m = /^\/toolkits\?toolkitids=([^&#]*)$/.exec(rest);
+	return m ? { form: 'query', ids: m[1].split(',').filter(x => x) } : null;
+}
+function requestTokens(request) {
+	const seen = {};
+	return String(request || '').split(/[\s,]+/).filter(t => t && !seen[t.toLowerCase()] && (seen[t.toLowerCase()] = true));
+}
+function normName(s) { return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+// Deliberately undocumented: an all-in-one custom toolkit that holds the basic, automation, content, and data tools.
+const KNOW_HOW = {
+	name: 'Domo Build Know-How (All Tools)',
+	aliases: ['domo-build-know-how-all-tools', 'build-know-how-all-tools', 'build-know-how'],
+	short: 'build-know-how-all-tools',
+	groups: ['automation', 'content', 'data']
+};
+function knowHowIds(data) {
+	const ids = {}, add = id => { ids[id.toLowerCase()] = true; };
+	(data.default || []).forEach(add);
+	(data.groups || []).forEach(g => { if (KNOW_HOW.groups.indexOf(g.name) >= 0) (g.toolkits || []).forEach(add); });
+	return ids;
+}
 
 const commands = {
 	// field FILE PATH: print a value from a JSON file; PATH is dot separated.
@@ -129,14 +165,16 @@ const commands = {
 		if (p.error) return 'error\t' + p.error + (p.error_description ? ': ' + p.error_description : '');
 		return 'ok\t' + (p.code || '') + '\t' + (p.state || '');
 	},
-	// candidates DIR TOOLKITS_JSON INCLUDE_CUSTOM: toolkits worth probing, as id, name, type, status.
-	// The basic and grouped toolkits are probed even when the catalog does not list them.
-	candidates(dir, tkFile, includeCustom) {
+	// candidates DIR TOOLKITS_JSON INCLUDE_CUSTOM [REQUEST]: toolkits worth probing, as id, name, type, status.
+	// The basic and grouped toolkits are probed even when the catalog does not list them. REQUEST is the
+	// --toolkits list; with it, only what the list names is probed.
+	candidates(dir, tkFile, includeCustom, request) {
 		const data = JSON.parse(read(tkFile) || '{}');
-		const catalog = {}, customs = [], seen = {}, out = [];
+		const catalog = {}, listed = [], customs = [], seen = {}, out = [];
 		listDir(dir).filter(f => f.startsWith('catalog-')).forEach(f => {
 			(JSON.parse(read(dir + '/' + f)).toolkits || []).forEach(t => {
 				catalog[String(t.toolkitId).toLowerCase()] = t;
+				listed.push(t);
 				if (includeCustom === '1' && t.type === 'CUSTOM') customs.push(t);
 			});
 		});
@@ -146,6 +184,20 @@ const commands = {
 			seen[k] = true; out.push([id, String(name || id).replace(/\s+/g, ' ').trim(), type, status || '-']);
 		};
 		const addProvided = (id, fallback) => { const t = catalog[id.toLowerCase()] || {}; add(id, t.name || fallback, 'DOMO_PROVIDED', t.status); };
+		const addListed = t => add(t.toolkitId, t.name, t.type === 'CUSTOM' ? 'CUSTOM' : 'DOMO_PROVIDED', t.status);
+		if (request) {
+			const groups = data.groups || [], basic = data.default || [];
+			const known = basic.concat.apply(basic, groups.map(g => g.toolkits || []));
+			requestTokens(request).forEach(tok => {
+				const k = tok.toLowerCase(), g = groups.find(x => x.name.toLowerCase() === k);
+				if (g) (g.toolkits || []).forEach(id => addProvided(id, id));
+				else if (k === 'basic' || basic.some(id => id.toLowerCase() === k)) basic.forEach(id => addProvided(id, 'Domo'));
+				else if (KNOW_HOW.aliases.indexOf(k) >= 0) listed.filter(t => t.type === 'CUSTOM' && normName(t.name) === normName(KNOW_HOW.name)).forEach(addListed);
+				else if (catalog[k]) addListed(catalog[k]);
+				else { const id = known.find(x => x.toLowerCase() === k); if (id) addProvided(id, id); }
+			});
+			return out.map(r => r.join('\t')).join('\n');
+		}
 		(data.default || []).forEach(id => addProvided(id, 'Domo'));
 		(data.groups || []).forEach(g => (g.toolkits || []).forEach(id => addProvided(id, id)));
 		customs.forEach(t => add(t.toolkitId, t.name, 'CUSTOM', t.status));
@@ -163,14 +215,16 @@ const commands = {
 			return f.replace(/\.body$/, '') + '\t' + n;
 		}).join('\n');
 	},
-	// servers CANDIDATES COUNTS TOOLKITS_JSON HOST SUFFIX: servers to offer as name, url, label, tools, selected, toolkits.
-	// A group keeps only its live toolkits and is left out when none are live.
-	servers(candFile, countFile, tkFile, host, suffix) {
+	// servers CANDIDATES COUNTS TOOLKITS_JSON HOST SUFFIX [REQUEST]: servers to offer as name, url, label, tools,
+	// selected, toolkits, kind. A group keeps only its live toolkits and is left out when none are live.
+	// With REQUEST (the --toolkits list), "note<TAB>message" lines explain what was left out.
+	servers(candFile, countFile, tkFile, host, suffix, request) {
 		const data = JSON.parse(read(tkFile) || '{}');
-		const counts = {}, cand = {}, customs = [];
+		const counts = {}, all = {}, cand = {}, customs = [];
 		tsv(read(countFile)).forEach(r => { counts[r[0]] = +r[1]; });
 		tsv(read(candFile)).forEach(r => {
 			const c = { id: r[0], name: r[1], type: r[2], status: r[3] };
+			all[c.id.toLowerCase()] = c;
 			if (!(counts[c.id] > 0)) return;
 			cand[c.id.toLowerCase()] = c;
 			if (c.type === 'CUSTOM') customs.push(c);
@@ -178,42 +232,127 @@ const commands = {
 		const live = ids => (ids || []).map(id => cand[id.toLowerCase()]).filter(c => c && c.type !== 'CUSTOM');
 		const label = c => c.name + (/^(-|GA)?$/.test(c.status) ? '' : ' (' + c.status.toLowerCase() + ')');
 		const used = {}, rows = [];
-		const add = (short, url, title, toolkits, selected, detail) => {
+		const add = (short, url, title, toolkits, selected, detail, kind) => {
 			let name = 'domo-' + short + '-' + suffix, n = 2;
 			while (used[name]) name = 'domo-' + short + '-' + (n++) + '-' + suffix;
 			used[name] = true;
 			const tools = toolkits.reduce((s, c) => s + counts[c.id], 0);
-			rows.push([name, url, title, tools, selected ? 1 : 0, detail || toolkits.map(label).join(', ')]);
+			rows.push([name, url, title, tools, selected ? 1 : 0, detail || toolkits.map(label).join(', '), kind]);
 		};
-		const basic = live(data.default)[0];
-		if (basic) add('basic', 'https://' + host + '/mcp', 'Basic', [basic], true);
-		(data.groups || []).forEach(g => {
-			const toolkits = live(g.toolkits);
-			if (!toolkits.length) return;
-			add(g.name, 'https://' + host + '/mcp/toolkits?toolkitIds=' + toolkits.map(c => c.id).join(','), g.label || g.name, toolkits, g.selected !== false);
+		const basicUrl = 'https://' + host + '/mcp';
+		const groupUrl = toolkits => 'https://' + host + '/mcp/toolkits?toolkitIds=' + toolkits.map(c => c.id).join(',');
+		const customUrl = c => 'https://' + host + '/mcp/toolkits/' + c.id;
+		const customShort = c => c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'custom';
+		const customDetail = c => 'Custom toolkit' + label(c).slice(c.name.length);
+		const isKnowHow = c => c.type === 'CUSTOM' && normName(c.name) === normName(KNOW_HOW.name);
+		const done = () => rows.map(r => r.join('\t')).join('\n');
+		if (!request) {
+			const basic = live(data.default)[0];
+			if (basic) add('basic', basicUrl, 'Basic', [basic], true, null, 'basic');
+			(data.groups || []).forEach(g => {
+				const toolkits = live(g.toolkits);
+				if (toolkits.length) add(g.name, groupUrl(toolkits), g.label || g.name, toolkits, g.selected !== false, null, 'group');
+			});
+			customs.sort((a, b) => a.name.localeCompare(b.name)).forEach(c => {
+				if (isKnowHow(c)) add(KNOW_HOW.short, customUrl(c), c.name, [c], false, customDetail(c), 'knowhow');
+				else add(customShort(c), customUrl(c), c.name, [c], false, customDetail(c), 'custom');
+			});
+			return done();
+		}
+
+		const note = m => rows.push(['note', m]);
+		const want = requestTokens(request).map(t => ({ tok: t, k: t.toLowerCase() }));
+		const groupOf = k => (data.groups || []).find(g => g.name.toLowerCase() === k);
+		const isBasic = k => k === 'basic' || (data.default || []).some(id => id.toLowerCase() === k);
+		let kh = null;
+		if (want.some(w => KNOW_HOW.aliases.indexOf(w.k) >= 0 || (all[w.k] && isKnowHow(all[w.k])))) {
+			const found = Object.keys(all).map(k => all[k]).filter(isKnowHow);
+			if (!found.length) note('The all-in-one custom toolkit ' + KNOW_HOW.name + ' has not been created in this instance');
+			else {
+				if (found.length > 1) note('Found ' + found.length + ' custom toolkits named ' + KNOW_HOW.name + ' (' + found.map(c => c.id).join(', ') + '); using ' + found[0].id + '.');
+				if (counts[found[0].id] > 0) kh = found[0];
+				else note(KNOW_HOW.name + ' (' + found[0].id + ') returned no tools for your user, so it was left out.');
+			}
+		}
+		const khIds = kh ? knowHowIds(data) : {};
+		const khGroup = g => kh && KNOW_HOW.groups.indexOf(g.name) >= 0;
+		const inGroup = {};
+		want.forEach(w => { const g = groupOf(w.k); if (g && !khGroup(g)) live(g.toolkits).forEach(c => { inGroup[c.id.toLowerCase()] = g.label || g.name; }); });
+		const seen = {}, once = key => !seen[key] && (seen[key] = true);
+		const skipped = what => note('Skipped ' + what + ': ' + KNOW_HOW.name + ' in this list already has its tools.');
+		want.forEach(w => {
+			const g = groupOf(w.k), c = all[w.k];
+			if (g) {
+				if (!once('group:' + g.name)) return;
+				const title = g.label || g.name, toolkits = live(g.toolkits);
+				if (khGroup(g)) skipped('the ' + title + ' group');
+				else if (!toolkits.length) note('None of the ' + title + ' group\'s toolkits returned tools for your user, so it was left out.');
+				else add(g.name, groupUrl(toolkits), title, toolkits, true, null, 'group');
+			} else if (isBasic(w.k)) {
+				if (!once('basic')) return;
+				const basic = live(data.default)[0];
+				if (kh) skipped('the Basic server');
+				else if (!basic) note('The Basic server returned no tools for your user, so it was left out.');
+				else add('basic', basicUrl, 'Basic', [basic], true, null, 'basic');
+			} else if (KNOW_HOW.aliases.indexOf(w.k) >= 0 || (c && isKnowHow(c))) {
+				if (kh && once('knowhow')) add(KNOW_HOW.short, customUrl(kh), kh.name, [kh], true, customDetail(kh), 'knowhow');
+			} else if (!c) {
+				note(w.tok + ' is not a toolkit in the AI Library on ' + host + ', so it was left out.');
+			} else if (once('id:' + w.k)) {
+				if (!(counts[c.id] > 0)) note(c.id + ' returned no tools for your user, so it was left out.');
+				else if (khIds[w.k]) skipped(c.id);
+				else if (inGroup[w.k]) note('Skipped ' + c.id + ': the ' + inGroup[w.k] + ' group in this list already has it.');
+				else if (c.type === 'CUSTOM') add(customShort(c), customUrl(c), c.name, [c], true, customDetail(c), 'custom');
+				else add(c.id.toLowerCase().replace(/_toolkit$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'toolkit', groupUrl([c]), c.name, [c], true, null, 'single');
+			}
 		});
-		customs.sort((a, b) => a.name.localeCompare(b.name)).forEach(c => {
-			const short = c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'custom';
-			add(short, 'https://' + host + '/mcp/toolkits/' + c.id, c.name, [c], false, 'Custom toolkit' + label(c).slice(c.name.length));
-		});
-		return rows.map(r => r.join('\t')).join('\n');
+		return done();
 	},
-	// merge FILE KEY STYLE WRITE STAMP SERVERS: add servers whose name and URL are both new.
+	// merge FILE KEY STYLE WRITE STAMP SERVERS: add servers whose name and URL are both new. A single toolkit
+	// (kind "single") another server already has is skipped. An added group replaces the single-toolkit servers
+	// this tool added for its toolkits, and reports other servers that repeat some of its toolkits.
 	merge(file, key, style, doWrite, stamp, serverFile) {
-		const c = loadConfig(file, key), out = [];
+		const c = loadConfig(file, key), out = [], fresh = {};
 		let added = 0;
 		tsv(read(serverFile)).forEach(r => {
-			const name = r[0], url = r[1], cur = c.servers[name];
+			const name = r[0], url = r[1], kind = r[6] || '', cur = c.servers[name];
 			if (cur !== undefined) {
 				out.push(sameUrl(entryUrl(cur), url) ? ['present', name] : ['conflict', name, entryUrl(cur) || '(no url)']);
 				return;
 			}
 			const dup = Object.keys(c.servers).find(n => sameUrl(entryUrl(c.servers[n]), url));
 			if (dup) { out.push(['duplicate', name, dup]); return; }
-			c.servers[name] = makeEntry(style, url); added++;
+			const host = (/^https:\/\/([^/]+)\//i.exec(url) || [])[1] || '', own = urlToolkits(url, host);
+			const others = Object.keys(c.servers).filter(n => !fresh[n]).map(n => ({ name: n, toolkits: urlToolkits(entryUrl(c.servers[n]), host) })).filter(o => o.toolkits);
+			if (kind === 'single' && own) {
+				const by = others.find(o => o.toolkits.ids.indexOf(own.ids[0]) >= 0);
+				if (by) { out.push(['covered', name, by.name, own.ids[0]]); return; }
+			}
+			c.servers[name] = makeEntry(style, url); added++; fresh[name] = true;
 			out.push(['added', name, url]);
+			if (kind !== 'group' || !own) return;
+			others.filter(o => o.toolkits.form === 'query').forEach(o => {
+				const shared = o.toolkits.ids.filter(id => own.ids.indexOf(id) >= 0).length;
+				if (!shared) return;
+				if (shared < o.toolkits.ids.length) out.push(['partial', o.name, name]);
+				else if (ownName(o.name, hostSuffix(host))) { out.push(['replaced', o.name, name, entryUrl(c.servers[o.name])]); delete c.servers[o.name]; }
+				else out.push(['overlap', o.name, name]);
+			});
 		});
 		if (added && doWrite === '1') out.push.apply(out, saveConfig(file, key, c, stamp));
+		return out.map(r => r.join('\t')).join('\n');
+	},
+	// knowhow FILE KEY HOST SUFFIX TOOLKITS_JSON WRITE STAMP: drop the servers this tool added for HOST whose
+	// toolkits are all in Domo Build Know-How (All Tools).
+	knowhow(file, key, host, suffix, tkFile, doWrite, stamp) {
+		if (!exists(file)) return '';
+		const c = loadConfig(file, key), out = [], ids = knowHowIds(JSON.parse(read(tkFile) || '{}'));
+		Object.keys(c.servers).forEach(n => {
+			const t = urlToolkits(entryUrl(c.servers[n]), host);
+			if (!t || !ownName(n, suffix) || (t.form !== 'basic' && !(t.ids.length && t.ids.every(id => ids[id])))) return;
+			delete c.servers[n]; out.push(['removed', n]);
+		});
+		if (out.length && doWrite === '1') out.push.apply(out, saveConfig(file, key, c, stamp));
 		return out.map(r => r.join('\t')).join('\n');
 	},
 	// remove FILE KEY HOST SUFFIX WRITE STAMP [OLD]: drop entries this tool would have named, pointing at HOST.
@@ -516,7 +655,7 @@ discover() {
 	local i=0 id rest
 	say "Finding the MCP toolkits on $HOST..."
 	fetch_catalog
-	js candidates "$WORK/catalog" "$TOOLKITS_JSON" "$INCLUDE_CUSTOM" >"$WORK/candidates.tsv"
+	js candidates "$WORK/catalog" "$TOOLKITS_JSON" "$INCLUDE_CUSTOM" "$TOOLKITS" >"$WORK/candidates.tsv"
 	mkdir -p "$WORK/probe"
 	while IFS="	" read -r id rest; do
 		probe "$id" "$WORK/probe/$id" &
@@ -525,8 +664,12 @@ discover() {
 	done <"$WORK/candidates.tsv"
 	wait
 	js toolcounts "$WORK/probe" >"$WORK/counts.tsv"
-	js servers "$WORK/candidates.tsv" "$WORK/counts.tsv" "$TOOLKITS_JSON" "$HOST" "$SUFFIX" >"$WORK/servers.tsv"
-	[ -s "$WORK/servers.tsv" ] || die "No MCP toolkits on $HOST answered. Your user needs the Use AI Services, Use AI Chat, and Use MCP grants; ask a Domo admin."
+	js servers "$WORK/candidates.tsv" "$WORK/counts.tsv" "$TOOLKITS_JSON" "$HOST" "$SUFFIX" "$TOOLKITS" >"$WORK/servers.out"
+	awk -F '\t' '$1 == "note" { sub(/^note\t/, ""); print "Note: " $0 }' "$WORK/servers.out" >&2
+	awk -F '\t' '$1 != "note"' "$WORK/servers.out" >"$WORK/servers.tsv"
+	[ -s "$WORK/servers.tsv" ] && return
+	[ -z "$TOOLKITS" ] || die "None of the toolkits given can be set up on $HOST."
+	die "No MCP toolkits on $HOST answered. Your user needs the Use AI Services, Use AI Chat, and Use MCP grants; ask a Domo admin."
 }
 
 load_toolkit_data() {
@@ -541,21 +684,21 @@ load_toolkit_data() {
 }
 
 choose() {
-	local n i name url label tools selected toolkits mark answer tok
+	local n i name url label tools selected toolkits kind mark answer tok
 	n=$(wc -l <"$WORK/servers.tsv" | tr -d ' ')
 	SELECTED=()
 	i=0
-	while IFS="	" read -r name url label tools selected toolkits; do
+	while IFS="	" read -r name url label tools selected toolkits kind; do
 		[ "$ALL" = 1 ] && SELECTED[i]=1 || SELECTED[i]=$selected
 		i=$((i + 1))
 	done <"$WORK/servers.tsv"
-	[ "$ALL" = 1 ] && return
+	if [ "$ALL" = 1 ] || [ -n "$TOOLKITS" ]; then return; fi
 
 	while :; do
 		{
 			printf '\nMCP servers for %s:\n\n' "$HOST"
 			i=0
-			while IFS="	" read -r name url label tools selected toolkits; do
+			while IFS="	" read -r name url label tools selected toolkits kind; do
 				[ "${SELECTED[i]}" = 1 ] && mark=x || mark=' '
 				printf '  [%s] %2d  %-24s %4s tools  %s\n' "$mark" $((i + 1)) "$label" "$tools" "$name"
 				printf '          %s\n' "$toolkits"
@@ -594,7 +737,7 @@ write_selected() {
 }
 
 report() {
-	local client=$1 mode=${3:-} kind name detail
+	local client=$1 mode=${3:-} kind name detail extra
 	say ""
 	say "$(client_label "$client"): $2"
 	if [ "$REMOVE" = 1 ] || [ "$mode" = remove ]; then
@@ -602,13 +745,20 @@ report() {
 	else
 		if [ "$DRY_RUN" = 1 ]; then say "  Would add (= already there):"; else say "  Added (= already there):"; fi
 	fi
-	while IFS="	" read -r kind name detail; do
+	while IFS="	" read -r kind name detail extra; do
 		case $kind in
 			added) say "  + $name" ;;
 			removed) say "  - $name" ;;
 			present) say "  = $name (already there)" ;;
 			conflict) say "  ! $name: skipped, that name already points at $detail" ;;
 			duplicate) say "  ! $name: skipped, \"$detail\" already uses the same URL" ;;
+			covered) say "  ! $name: skipped, \"$detail\" already has $extra" ;;
+			replaced)
+				say "  - $name: removed, \"$detail\" now has its toolkits"
+				[ "$client" != claude-code ] || say "    To add it back: claude mcp add --transport http --scope user $name $extra"
+				;;
+			overlap) say "  ! $name: kept, but \"$detail\" has all of its toolkits, so those tools load twice" ;;
+			partial) say "  ! $name: kept, but it shares toolkits with \"$detail\", so those tools load twice" ;;
 			backup) say "  Backup: $name" ;;
 			comments) say "  Note: comments in this file were not kept; the backup above has them." ;;
 		esac
@@ -616,7 +766,7 @@ report() {
 }
 
 configure_claude() {
-	local file claude kind name url added=0 failed=0
+	local file claude kind name url group rest added=0 failed=0
 	file=$(client_file claude-code)
 	claude=$(find_claude) || { say ""; say "Claude Code: skipped, the claude command was not found."; return; }
 	js merge "$file" mcpServers type-url 0 "$STAMP" "$WORK/selected.tsv" >"$WORK/result-claude-code.tsv"
@@ -631,6 +781,11 @@ configure_claude() {
 		else
 			say "  ! $name: claude mcp add failed: $(head -1 "$WORK/claude.err")"
 			failed=1
+		fi
+	done <"$WORK/result-claude-code.tsv"
+	while IFS="	" read -r kind name group rest; do
+		if [ "$kind" = replaced ] && grep -qxF "$group" "$WORK/claude-added.txt"; then
+			"$claude" mcp remove --scope user "$name" >/dev/null 2>&1 || say "  ! $name: claude mcp remove failed"
 		fi
 	done <"$WORK/result-claude-code.tsv"
 	[ "$added" -gt 0 ] && have_tty || return 0
@@ -684,6 +839,45 @@ offer_old_removal() {
 	done <"$WORK/old-clients"
 }
 
+# After Domo Build Know-How (All Tools) is set up, the basic and grouped servers it covers load the same tools again.
+offer_knowhow_removal() {
+	local c name label claude kind n total=0
+	name=$(awk -F '\t' '$7 == "knowhow" { print $1; exit }' "$WORK/selected.tsv")
+	[ -n "$name" ] || return 0
+	label=$(awk -F '\t' '$7 == "knowhow" { print $3; exit }' "$WORK/selected.tsv")
+	: >"$WORK/kh-clients"
+	for c in $CLIENTS; do
+		[ -f "$WORK/result-$c.tsv" ] || continue
+		awk -F '\t' -v n="$name" '($1 == "added" || $1 == "present" || $1 == "duplicate") && $2 == n { f = 1 } END { exit !f }' "$WORK/result-$c.tsv" || continue
+		js knowhow "$(client_file "$c")" "$(client_key "$c")" "$HOST" "$SUFFIX" "$TOOLKITS_JSON" 0 "$STAMP" >"$WORK/kh-$c.tsv"
+		[ -s "$WORK/kh-$c.tsv" ] || continue
+		printf '%s\n' "$c" >>"$WORK/kh-clients"
+		total=$((total + $(wc -l <"$WORK/kh-$c.tsv")))
+	done
+	[ "$total" -gt 0 ] || return 0
+	say ""
+	say "$label has the tools of the basic, automation, content, and data groups, so these servers load the same tools again:"
+	while IFS= read -r c; do
+		say "  $(client_label "$c"): $(cut -f2 "$WORK/kh-$c.tsv" | paste -sd ' ' -)"
+	done <"$WORK/kh-clients"
+	if [ "$DRY_RUN" = 1 ]; then say "A real run would offer to remove them."; return; fi
+	have_tty || { say "Keeping them, since there is no terminal to ask on."; return; }
+	ask "Remove them? [Y/n] "
+	case $REPLY in n* | N*) return ;; esac
+	while IFS= read -r c; do
+		if [ "$c" = claude-code ]; then
+			claude=$(find_claude) || continue
+			report claude-code "user-scope servers" remove <"$WORK/kh-$c.tsv"
+			while IFS="	" read -r kind n; do
+				"$claude" mcp remove --scope user "$n" >/dev/null 2>&1 || say "  ! $n: claude mcp remove failed"
+			done <"$WORK/kh-$c.tsv"
+			continue
+		fi
+		js knowhow "$(client_file "$c")" "$(client_key "$c")" "$HOST" "$SUFFIX" "$TOOLKITS_JSON" 1 "$STAMP" >"$WORK/kh-result-$c.tsv"
+		report "$c" "$(client_file "$c")" remove <"$WORK/kh-result-$c.tsv"
+	done <"$WORK/kh-clients"
+}
+
 next_steps() {
 	local c pending=''
 	for c in $CLIENTS; do
@@ -709,11 +903,13 @@ next_steps() {
 }
 
 main() {
-	INSTANCE='' CLIENTS='' ALL=0 BASIC=0 INCLUDE_CUSTOM=0 REMOVE=0 DRY_RUN=0 LISTENER='' CLAUDE_SIGNED_IN=0
+	INSTANCE='' CLIENTS='' TOOLKITS='' ALL=0 BASIC=0 INCLUDE_CUSTOM=0 REMOVE=0 DRY_RUN=0 LISTENER='' CLAUDE_SIGNED_IN=0
 	while [ $# -gt 0 ]; do
 		case $1 in
 			-c | --client) [ $# -ge 2 ] || die "$1 needs a client name."; add_clients "$2"; shift ;;
 			--client=*) add_clients "${1#*=}" ;;
+			-t | --toolkits) [ $# -ge 2 ] || die "$1 needs a list of toolkits."; TOOLKITS="$TOOLKITS,$2"; shift ;;
+			--toolkits=*) TOOLKITS="$TOOLKITS,${1#*=}" ;;
 			--all) ALL=1 ;;
 			--basic) BASIC=1 ;;
 			--include-custom) INCLUDE_CUSTOM=1 ;;
@@ -727,6 +923,12 @@ main() {
 		shift
 	done
 	[ "$(uname -s)" = Darwin ] || die "This script is for macOS. On Windows, use setup.ps1."
+	if [ -n "$TOOLKITS" ]; then
+		TOOLKITS=$(printf '%s' "$TOOLKITS" | tr -s ', ' ',,' | sed 's/^,//; s/,$//')
+		[ -n "$TOOLKITS" ] || die "--toolkits needs at least one group or toolkit ID."
+		[ "$BASIC$ALL$REMOVE" = 000 ] || die "--toolkits can't be combined with --basic, --all, or --remove."
+		[ "$INCLUDE_CUSTOM" = 0 ] || { say "Note: --include-custom is ignored with --toolkits; list custom toolkits by ID instead."; INCLUDE_CUSTOM=0; }
+	fi
 
 	local asked=0
 	if [ -z "$INSTANCE" ]; then
@@ -779,6 +981,7 @@ main() {
 		js merge "$(client_file "$c")" "$(client_key "$c")" "$(client_style "$c")" "$write" "$STAMP" "$WORK/selected.tsv" >"$WORK/result-$c.tsv"
 		report "$c" "$(client_file "$c")" <"$WORK/result-$c.tsv"
 	done
+	offer_knowhow_removal
 	[ "$DRY_RUN" = 1 ] || next_steps
 	say ""
 }
