@@ -131,8 +131,8 @@ function normName(s) { return String(s || '').replace(/\s+/g, ' ').trim().toLowe
 // Deliberately undocumented: an all-in-one custom toolkit that holds the basic, automation, content, and data tools.
 const KNOW_HOW = {
 	name: 'Domo Build Know-How (All Tools)',
-	aliases: ['domo-build-know-how-all-tools', 'build-know-how-all-tools', 'build-know-how'],
-	short: 'build-know-how-all-tools',
+	aliases: ['domo-build-know-how-all-tools', 'build-know-how-all-tools', 'build-know-how', 'domo-build', 'build'],
+	short: 'build',
 	groups: ['automation', 'content', 'data']
 };
 function knowHowIds(data) {

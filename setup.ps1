@@ -396,8 +396,8 @@ function Get-ToolkitData([string]$Path) {
 # Deliberately undocumented: an all-in-one custom toolkit that holds the basic, automation, content, and data tools.
 $script:KnowHow = @{
 	Name    = 'Domo Build Know-How (All Tools)'
-	Aliases = @('domo-build-know-how-all-tools', 'build-know-how-all-tools', 'build-know-how')
-	Short   = 'build-know-how-all-tools'
+	Aliases = @('domo-build-know-how-all-tools', 'build-know-how-all-tools', 'build-know-how', 'domo-build', 'build')
+	Short   = 'build'
 	Groups  = @('automation', 'content', 'data')
 }
 
