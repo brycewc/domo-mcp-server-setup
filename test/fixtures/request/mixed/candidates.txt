@@ -1,0 +1,7 @@
+appdb_toolkit
+dataset_toolkit
+magic_etl_toolkit
+full_card_toolkit
+5b9c592e-4da2-462c-9c0d-70f424978132
+domo
+domo_basic_mcp

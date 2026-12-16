@@ -1,0 +1,1 @@
+data: {"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"An internal server error occurred while processing the MCP request"}}

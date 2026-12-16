@@ -1,0 +1,5 @@
+domo-build-know-how-all-tools-acme	https://acme.domo.com/mcp/toolkits/0b5e4c1e-7f2a-4d3b-9c8e-1a2b3c4d5e6f	Domo Build Know-How (All Tools)	5	1	Custom toolkit	knowhow
+note	Skipped the Data group: Domo Build Know-How (All Tools) in this list already has its tools.
+domo-admin-acme	https://acme.domo.com/mcp/toolkits?toolkitIds=user_admin_toolkit	Admin	2	1	User Admin	group
+note	Skipped dataset_toolkit: Domo Build Know-How (All Tools) in this list already has its tools.
+note	Skipped the Basic server: Domo Build Know-How (All Tools) in this list already has its tools.

@@ -1,0 +1,7 @@
+0b5e4c1e-7f2a-4d3b-9c8e-1a2b3c4d5e6f
+appdb_toolkit
+dataset_toolkit
+magic_etl_toolkit
+user_admin_toolkit
+domo
+domo_basic_mcp

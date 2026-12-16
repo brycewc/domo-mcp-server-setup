@@ -1,0 +1,12 @@
+{
+  "toolkits": [
+    { "type": "CUSTOM", "toolkitId": "5b9c592e-4da2-462c-9c0d-70f424978132", "name": "Web Scraper", "status": "GA" },
+    { "type": "CUSTOM", "toolkitId": "0b5e4c1e-7f2a-4d3b-9c8e-1a2b3c4d5e6f", "name": "Domo  Build Know-How (All Tools)", "status": "GA" },
+    { "type": "DOMO_PROVIDED", "toolkitId": "domo", "name": "Domo", "status": "GA" },
+    { "type": "DOMO_PROVIDED", "toolkitId": "alerts_toolkit", "name": "Alerts", "status": "BETA" },
+    { "type": "DOMO_PROVIDED", "toolkitId": "full_card_toolkit", "name": "Cards", "status": "GA" },
+    { "type": "DOMO_PROVIDED", "toolkitId": "dataset_toolkit", "name": "DataSets", "status": "GA" },
+    { "type": "DOMO_PROVIDED", "toolkitId": "user_admin_toolkit", "name": "User Admin", "status": "GA" }
+  ],
+  "pageContext": { "count": 7, "totalCount": 7, "offset": 0 }
+}

@@ -2,7 +2,8 @@
 
 Adds your Domo instance's MCP toolkits to your AI tools in one step, grouped into a few MCP servers. You give it
 your instance name, sign in to Domo once, pick the servers you want from a list, and it adds them to your MCP
-settings. Nothing already in your settings is changed or removed.
+settings. Nothing already in your settings is changed or removed, except single-toolkit servers the script added
+that a new group server replaces (see [How it keeps your settings safe](#how-it-keeps-your-settings-safe)).
 
 Works on macOS and Windows with nothing to install. Supported clients:
 
@@ -66,8 +67,40 @@ curl -fsSL https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/
 | `--all` | `-All` | Add every server in the list, Admin included, without showing the list |
 | `--basic` | `-Basic` | Set up only the basic Domo MCP server, which every instance has. Skips the Domo sign-in and toolkit discovery |
 | `--include-custom` | `-IncludeCustom` | Also list each of your instance's custom toolkits as its own server (not selected by default) |
+| `--toolkits LIST` | `-Toolkits LIST` | Set up only what the list names, without showing the list of servers. See [Choosing toolkits](#choosing-toolkits) |
 | `--dry-run` | `-DryRun` | Show what would change, without changing anything |
 | `--remove` | `-Remove` | Remove this instance's servers that the script added |
+
+### Choosing toolkits
+
+`--toolkits` (`-Toolkits` on Windows) takes a comma-separated list, and you can repeat it. Each value is one of:
+
+- A server name from the table above (`basic`, `admin`, `automation`, `content`, `data`). You get that server with
+  all of its toolkits that your instance has.
+- A toolkit ID, either built-in (such as `dataset_toolkit`) or a custom toolkit's UUID. Each one gets a server of its
+  own: `domo-dataset-acme` for `dataset_toolkit`, or the custom toolkit's name for a custom one.
+
+```bash
+# macOS
+curl -fsSL https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/setup.sh | bash -s -- acme --toolkits data,full_card_toolkit,5b9c592e-4da2-462c-9c0d-70f424978132
+```
+
+```powershell
+# Windows
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/brycewc/domo-mcp-server-setup/main/setup.ps1))) -Instance acme -Toolkits data,full_card_toolkit,5b9c592e-4da2-462c-9c0d-70f424978132
+```
+
+The script still signs you in and checks each value. A value it can't find, or that gives your Domo user no tools,
+is reported and left out. It also keeps the same tools from loading twice:
+
+- A toolkit that's in a server you also listed (`data,dataset_toolkit`) is left out, since that server has it.
+- A toolkit that a server you already set up has (for example `dataset_toolkit` when `domo-data-acme` is there) is
+  skipped for that client.
+- When you add a server and one of its toolkits already has a server of its own that the script added, such as
+  `domo-dataset-acme` before you add `data`, that single-toolkit server is removed. Other servers that repeat some
+  of its toolkits are kept and reported.
+
+`--toolkits` can't be combined with `--basic`, `--all`, or `--remove`.
 
 ## After it runs: sign in to each server
 
@@ -86,7 +119,9 @@ browser, so each one usually takes a single click to approve.
 ## How it keeps your settings safe
 
 - It only adds servers. A server whose name is already taken, or whose URL is already set up under another name, is
-  skipped and reported.
+  skipped and reported. The one exception: when it adds a server such as `domo-data-acme`, it removes the
+  single-toolkit servers it added earlier with `--toolkits` for that server's toolkits, such as `domo-dataset-acme`,
+  so those tools don't load twice.
 - Before changing a file, it saves a copy next to it named `<file>.bak-<date>-<time>`.
 - Running it again adds only what's missing. If an earlier version of the script added one server per toolkit, run
   it with `--remove` first, then again without it, so the old servers don't duplicate the grouped ones.
